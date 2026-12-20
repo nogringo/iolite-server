@@ -1,0 +1,182 @@
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::get;
+use hyper_util::rt::TokioIo;
+use nostr_push_server::PushServer;
+use nostr_push_server::http::client_addr;
+use sha2::{Digest, Sha256};
+use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+
+use crate::config::Config;
+use crate::metrics::Metrics;
+use crate::relay::InboxRelay;
+
+pub struct AppState {
+    pub config: Config,
+    pub relay: Option<Arc<InboxRelay>>,
+    pub push: Option<PushServer>,
+    pub metrics: Arc<Metrics>,
+}
+
+pub fn router(state: AppState) -> Router {
+    let push = state.push.as_ref().map(PushServer::router);
+    let router = Router::new()
+        .route("/", get(root).options(preflight))
+        .route("/healthz", get(health))
+        .route("/metrics", get(metrics))
+        .with_state(Arc::new(state));
+    match push {
+        Some(push) => router.nest("/push", push),
+        None => router,
+    }
+}
+
+/// NIP-11 wants them.
+const CORS: [(header::HeaderName, &str); 3] = [
+    (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+    (header::ACCESS_CONTROL_ALLOW_HEADERS, "*"),
+    (header::ACCESS_CONTROL_ALLOW_METHODS, "GET, OPTIONS"),
+];
+
+async fn preflight() -> Response {
+    (StatusCode::NO_CONTENT, CORS).into_response()
+}
+
+/// The relay for a websocket, its NIP-11 document for who asks, or a page.
+async fn root(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: Request,
+) -> Response {
+    let Some(relay) = &state.relay else {
+        return Html(page(&state.config)).into_response();
+    };
+    if is_upgrade(request.headers()) {
+        let trusted = state.config.trust_proxy_headers;
+        let client = client_addr(request.headers(), peer.ip(), trusted);
+        return upgrade(relay.clone(), request, SocketAddr::new(client, peer.port()));
+    }
+    let accepts = request
+        .headers()
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok());
+    if accepts.is_some_and(|accepts| accepts.contains("application/nostr+json")) {
+        let json = [(header::CONTENT_TYPE, "application/nostr+json")];
+        return (CORS, json, relay.information().to_string()).into_response();
+    }
+    Html(page(&state.config)).into_response()
+}
+
+fn is_upgrade(headers: &HeaderMap) -> bool {
+    let has = |name, value: &str| {
+        let found = headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        found
+            .split(',')
+            .any(|part| part.trim().eq_ignore_ascii_case(value))
+    };
+    has(header::UPGRADE, "websocket") && has(header::CONNECTION, "upgrade")
+}
+
+fn upgrade(relay: Arc<InboxRelay>, mut request: Request, client: SocketAddr) -> Response {
+    let Some(key) = request.headers().get(header::SEC_WEBSOCKET_KEY) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let accept = derive_accept_key(key.as_bytes());
+    let upgraded = hyper::upgrade::on(&mut request);
+    tokio::spawn(async move {
+        // Nothing to say about a connection that ends badly: its address must not be in the log.
+        if let Ok(upgraded) = upgraded.await {
+            let _ = relay
+                .local
+                .take_connection(TokioIo::new(upgraded), client)
+                .await;
+        }
+    });
+    Response::builder()
+        .status(StatusCode::SWITCHING_PROTOCOLS)
+        .header(header::UPGRADE, "websocket")
+        .header(header::CONNECTION, "Upgrade")
+        .header(header::SEC_WEBSOCKET_ACCEPT, accept)
+        .body(Body::empty())
+        .expect("the headers are valid")
+}
+
+fn page(config: &Config) -> String {
+    let mut services = String::new();
+    if config.relay.enabled
+        && let Ok(url) = config.relay_url()
+    {
+        services += &format!(
+            "<li>Inbox relay for private messages: <code>{}</code></li>",
+            escape(url.as_str())
+        );
+    }
+    if config.push.enabled {
+        services += &format!(
+            "<li>Push server: <code>{}</code></li>",
+            escape(&config.push_url())
+        );
+    }
+    format!(
+        "<!doctype html><html lang=en><meta charset=utf-8>\
+         <meta name=viewport content=\"width=device-width\"><title>iolite-server</title>\
+         <h1>iolite-server</h1><p>A server for private messages on Nostr.</p><ul>{services}</ul>\
+         <p><a href=\"{}\">Source code</a></p></html>",
+        env!("CARGO_PKG_REPOSITORY"),
+    )
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+async fn health(State(state): State<Arc<AppState>>) -> Response {
+    match &state.relay {
+        Some(relay) if !relay.is_healthy().await => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the relay cannot read its events",
+        )
+            .into_response(),
+        _ => "ok".into_response(),
+    }
+}
+
+async fn metrics(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let Some(token) = &state.config.metrics_token else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let given = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    let given = given
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or_default();
+    // Compared through hashes, so the response time says nothing about the token.
+    if Sha256::digest(given) != Sha256::digest(token) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer")],
+        )
+            .into_response();
+    }
+    let mut text = String::new();
+    if state.relay.is_some() {
+        text += &state.metrics.render();
+    }
+    if let Some(push) = &state.push {
+        text += &push.metrics();
+    }
+    ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], text).into_response()
+}

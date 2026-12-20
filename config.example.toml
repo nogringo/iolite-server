@@ -1,0 +1,50 @@
+# Copy to config.toml. Only domain and contact have no default, the rest shows it.
+# These variables override the file: IOLITE_SERVER_DOMAIN, IOLITE_SERVER_CONTACT, IOLITE_SERVER_DATA_DIR,
+# IOLITE_SERVER_LISTEN, IOLITE_SERVER_TRUST_PROXY_HEADERS, IOLITE_SERVER_HTTPS, IOLITE_SERVER_METRICS_TOKEN,
+# and IOLITE_SERVER_RELAY and IOLITE_SERVER_PUSH, which turn a service on or off.
+
+# Where the world finds the server. Changing it later cuts every user off.
+domain = "iolite.example.com"
+# Push services write there when something is wrong: a mailto: or an https: address.
+contact = "mailto:you@example.com"
+
+data_dir = "./data"
+listen = "127.0.0.1:8080"
+# Set when a reverse proxy in front of the server adds X-Forwarded-For.
+trust_proxy_headers = false
+# Turn it off to try the server on your own machine, without a certificate.
+https = true
+
+# Serves /metrics to clients that send this bearer token. Without it, /metrics answers 404.
+# metrics_token = "at least 16 random characters"
+
+[relay]
+enabled = true
+name = "iolite-server"
+# How long a message is kept after its date, which may be up to two days before it was sent.
+retention_days = 30
+# An address, or an IPv6 /64 network, sends this many events at once, then so many per second.
+events_burst = 300
+events_per_second = 10
+# One per device.
+subscriptions_per_pubkey = 20
+# Also calls other push servers in http and on private addresses.
+# On a server open to others, it would let them reach your network.
+allow_private_callbacks = false
+
+[push]
+enabled = true
+# Also takes push services in http and on private addresses. Same warning.
+allow_private_endpoints = false
+
+[push.limits]
+# Per address, or IPv6 /64 network.
+subscriptions_per_minute = 10
+# A device gets this many messages at once, then one every seconds_per_message.
+# Beyond that, it is told once a minute to read its relays.
+burst = 20
+seconds_per_message = 15
+# Messages being sent or waiting for another attempt, all devices together.
+max_pending = 10000
+# Requests at once to one push service.
+per_push_service = 100

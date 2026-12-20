@@ -1,0 +1,31 @@
+# Set the two values, then: docker compose up -d
+x-domain: &domain iolite.example.com
+
+services:
+  iolite-server:
+    image: ghcr.io/nogringo/iolite-server:latest
+    restart: unless-stopped
+    environment:
+      IOLITE_SERVER_DOMAIN: *domain
+      # Push services write there when something is wrong: a mailto: or an https: address.
+      IOLITE_SERVER_CONTACT: mailto:you@example.com
+      IOLITE_SERVER_TRUST_PROXY_HEADERS: "true"
+    volumes:
+      - data:/data
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      IOLITE_DOMAIN: *domain
+      IOLITE_UPSTREAM: iolite-server:8080
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+
+volumes:
+  data:
+  caddy:

@@ -1,0 +1,5 @@
+# Configuration of the Docker image. Set the rest with IOLITE_SERVER_* variables.
+domain = ""
+contact = ""
+data_dir = "/data"
+listen = "0.0.0.0:8080"

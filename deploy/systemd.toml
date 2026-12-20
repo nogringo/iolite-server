@@ -1,0 +1,6 @@
+# Copy to /etc/iolite-server/config.toml.
+domain = "iolite.example.com"
+contact = "mailto:you@example.com"
+data_dir = "/var/lib/iolite-server"
+listen = "127.0.0.1:8080"
+trust_proxy_headers = true
