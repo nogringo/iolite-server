@@ -3,10 +3,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
-use nostr::types::RelayUrl;
+use nostr::prelude::{PublicKey, RelayUrl};
 use nostr_push_server::config as push;
 use nostr_push_server::limits::Rate;
+use scheduler_dvm::publisher::Proxy;
 use serde::Deserialize;
+use serde::de::Error;
+
+use crate::keys::parse_pubkey;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,10 +31,56 @@ pub struct Config {
     /// Bearer token for `/metrics`. Without one, `/metrics` is not served.
     #[serde(default)]
     pub metrics_token: Option<String>,
+    /// Who may open the web admin, as npub or in hex. Without any, it is not served.
+    #[serde(default)]
+    pub admins: Vec<String>,
     #[serde(default)]
     pub relay: Relay,
     #[serde(default)]
     pub push: Push,
+    #[serde(default)]
+    pub scheduler: Scheduler,
+    #[serde(default)]
+    pub files: Files,
+}
+
+/// A size such as `"50 GB"`, where 1 GB is 1000 MB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bytes(pub u64);
+
+impl Bytes {
+    const fn mega(count: u64) -> Self {
+        Self(count * 1_000_000)
+    }
+
+    const fn giga(count: u64) -> Self {
+        Self::mega(count * 1000)
+    }
+}
+
+impl std::str::FromStr for Bytes {
+    type Err = anyhow::Error;
+
+    fn from_str(text: &str) -> anyhow::Result<Self> {
+        let digits = text.trim_end_matches(|c: char| !c.is_ascii_digit());
+        let unit = match text[digits.len()..].trim() {
+            "MB" => Self::mega(1),
+            "GB" => Self::giga(1),
+            "TB" => Self::giga(1000),
+            _ => anyhow::bail!("expected a size in MB, GB or TB, such as \"50 GB\": {text}"),
+        };
+        let count: u64 = digits.trim().parse().context("invalid size")?;
+        let bytes = count.checked_mul(unit.0).context("invalid size")?;
+        ensure!(bytes > 0, "a size cannot be zero");
+        Ok(Self(bytes))
+    }
+}
+
+impl<'de> Deserialize<'de> for Bytes {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(D::Error::custom)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -40,9 +90,14 @@ pub struct Relay {
     pub name: String,
     /// How long a message is kept after its date. Its date may be two days early.
     pub retention_days: u32,
+    /// All messages together, in pages of the disk. The store stops at 32 GB, and needs room to delete.
+    pub max_storage: Bytes,
     /// Per address, or IPv6 /64 network.
     pub events_burst: u32,
     pub events_per_second: u32,
+    /// In a day, as the next one.
+    pub bytes_per_address: Bytes,
+    pub bytes_per_recipient: Bytes,
     pub subscriptions_per_pubkey: usize,
     /// Also takes callbacks in `http` and on private addresses.
     pub allow_private_callbacks: bool,
@@ -54,8 +109,11 @@ impl Default for Relay {
             enabled: true,
             name: "iolite-server".into(),
             retention_days: 30,
+            max_storage: Bytes::giga(24),
             events_burst: 300,
             events_per_second: 10,
+            bytes_per_address: Bytes::mega(500),
+            bytes_per_recipient: Bytes::mega(200),
             subscriptions_per_pubkey: 20,
             allow_private_callbacks: false,
         }
@@ -91,6 +149,60 @@ impl Default for Push {
             allow_private_endpoints: false,
             limits: push::Limits::default(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Scheduler {
+    pub enabled: bool,
+    /// Tells public relays about the scheduler, and takes the requests that come there.
+    pub announce: bool,
+    /// What is sent to other relays goes through it, such as Tor: `socks5://127.0.0.1:9050`.
+    pub publish_proxy: Option<String>,
+    /// Per address, or IPv6 /64 network, in a day.
+    pub bytes_per_address: Bytes,
+}
+
+impl Default for Scheduler {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            announce: false,
+            publish_proxy: None,
+            bytes_per_address: Bytes::mega(100),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Files {
+    pub enabled: bool,
+    pub retention_days: u32,
+    /// All files together.
+    pub max_storage: Bytes,
+    /// One file, before its encryption.
+    pub max_file: Bytes,
+    /// Per address, or IPv6 /64 network, in a day.
+    pub bytes_per_address: Bytes,
+}
+
+impl Default for Files {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            retention_days: 28,
+            max_storage: Bytes::giga(50),
+            max_file: Bytes::mega(25),
+            bytes_per_address: Bytes::giga(1),
+        }
+    }
+}
+
+impl Files {
+    pub fn retention(&self) -> Duration {
+        Duration::from_secs(u64::from(self.retention_days) * 24 * 3600)
     }
 }
 
@@ -133,6 +245,17 @@ impl Config {
         if let Ok(token) = std::env::var("IOLITE_SERVER_METRICS_TOKEN") {
             self.metrics_token = Some(token).filter(|t| !t.is_empty());
         }
+        if let Ok(admins) = std::env::var("IOLITE_SERVER_ADMINS") {
+            let admins = admins.split(',').map(str::trim);
+            self.admins = admins.filter(|a| !a.is_empty()).map(String::from).collect();
+        }
+        if let Ok(proxy) = std::env::var("IOLITE_SERVER_PUBLISH_PROXY") {
+            self.scheduler.publish_proxy = Some(proxy).filter(|p| !p.is_empty());
+        }
+        if let Ok(size) = std::env::var("IOLITE_SERVER_FILES_MAX_STORAGE") {
+            let size = size.parse();
+            self.files.max_storage = size.context("invalid IOLITE_SERVER_FILES_MAX_STORAGE")?;
+        }
         for (name, value) in [
             (
                 "IOLITE_SERVER_TRUST_PROXY_HEADERS",
@@ -141,6 +264,8 @@ impl Config {
             ("IOLITE_SERVER_HTTPS", &mut self.https),
             ("IOLITE_SERVER_RELAY", &mut self.relay.enabled),
             ("IOLITE_SERVER_PUSH", &mut self.push.enabled),
+            ("IOLITE_SERVER_SCHEDULER", &mut self.scheduler.enabled),
+            ("IOLITE_SERVER_FILES", &mut self.files.enabled),
         ] {
             if let Ok(text) = std::env::var(name) {
                 *value = text
@@ -170,6 +295,16 @@ impl Config {
             relay.retention_days > 2 && relay.events_burst > 0 && relay.events_per_second > 0,
             "a limit of the relay is too low"
         );
+        ensure!(
+            relay.max_storage.0 <= 28_000_000_000,
+            "the relay cannot hold more than 28 GB"
+        );
+        ensure!(
+            self.files.retention_days > 0 && self.files.max_storage.0 >= self.files.max_file.0,
+            "a limit of the files is too low"
+        );
+        self.admin_keys()?;
+        self.publish_proxy()?;
         self.push_settings().validate()
     }
 
@@ -186,6 +321,30 @@ impl Config {
 
     pub fn push_url(&self) -> String {
         format!("{}/push", self.http_url())
+    }
+
+    pub fn admin_url(&self) -> String {
+        format!("{}/admin", self.http_url())
+    }
+
+    pub fn scheduler_url(&self) -> anyhow::Result<RelayUrl> {
+        let scheme = if self.https { "wss" } else { "ws" };
+        Ok(RelayUrl::parse(&format!(
+            "{scheme}://{}/scheduler",
+            self.domain
+        ))?)
+    }
+
+    pub fn publish_proxy(&self) -> anyhow::Result<Option<Proxy>> {
+        let proxy = self.scheduler.publish_proxy.as_deref();
+        proxy.map(Proxy::parse).transpose()
+    }
+
+    pub fn admin_keys(&self) -> anyhow::Result<Vec<PublicKey>> {
+        let admins = self.admins.iter();
+        admins
+            .map(|a| parse_pubkey(a).with_context(|| format!("invalid admin: {a}")))
+            .collect()
     }
 
     pub fn push_settings(&self) -> push::Settings {
@@ -233,6 +392,9 @@ mod tests {
             format!("{:?}", shown.push),
             format!("{:?}", Push::default())
         );
+        let (scheduler, files) = (Scheduler::default(), Files::default());
+        assert_eq!(format!("{:?}", shown.scheduler), format!("{scheduler:?}"));
+        assert_eq!(format!("{:?}", shown.files), format!("{files:?}"));
     }
 
     #[test]
@@ -248,7 +410,25 @@ mod tests {
         assert!(refuses(|c| c.contact = "me@example.com".into()));
         assert!(refuses(|c| c.metrics_token = Some("short".into())));
         assert!(refuses(|c| c.relay.events_per_second = 0));
+        assert!(refuses(|c| c.relay.max_storage = Bytes::giga(32)));
+        assert!(refuses(|c| c.files.max_storage = Bytes::mega(1)));
+        assert!(refuses(|c| c.admins = vec!["me".into()]));
+        assert!(refuses(|c| c.admins = vec!["ab".repeat(31)]));
+        assert!(refuses(
+            |c| c.scheduler.publish_proxy = Some("tor:9050".into())
+        ));
         assert!(toml::from_str::<Config>("domian = \"typo\"").is_err());
+    }
+
+    #[test]
+    fn reads_a_size() {
+        let bytes = |text: &str| text.parse::<Bytes>().ok().map(|bytes| bytes.0);
+        assert_eq!(bytes("50 GB"), Some(50_000_000_000));
+        assert_eq!(bytes("25MB"), Some(25_000_000));
+        assert_eq!(bytes("2 TB"), Some(2_000_000_000_000));
+        for wrong in ["", "50", "GB", "0 GB", "1.5 GB", "50 GiB", "99999999999 TB"] {
+            assert_eq!(bytes(wrong), None, "{wrong}");
+        }
     }
 
     #[test]
@@ -259,6 +439,10 @@ mod tests {
             "wss://iolite.example.com"
         );
         assert_eq!(config.push_url(), "https://iolite.example.com/push");
+        assert_eq!(
+            config.scheduler_url().unwrap().as_str(),
+            "wss://iolite.example.com/scheduler"
+        );
         config.https = false;
         config.domain = "127.0.0.1:8080".into();
         assert_eq!(config.relay_url().unwrap().as_str(), "ws://127.0.0.1:8080");

@@ -18,7 +18,7 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 use tokio::sync::Semaphore;
 
-use super::PUSH_SUBSCRIPTION;
+use super::{FailingHost, PUSH_SUBSCRIPTION};
 use crate::metrics::Metrics;
 
 const MAX_CHALLENGES: usize = 100;
@@ -409,6 +409,19 @@ impl Notifier {
             callbacks: Mutex::default(),
             metrics,
         })
+    }
+
+    pub fn failing(&self) -> Vec<FailingHost> {
+        let callbacks = self.callbacks.lock().unwrap();
+        let failing = callbacks.hosts.iter().filter(|(_, host)| host.failures > 0);
+        let mut failing: Vec<_> = failing
+            .map(|(name, host)| FailingHost {
+                host: name.clone(),
+                failures: host.failures,
+            })
+            .collect();
+        failing.sort_by(|a, b| (b.failures, &a.host).cmp(&(a.failures, &b.host)));
+        failing
     }
 
     /// Tells the devices of its recipient that `wrap` is here. `is_own` when the recipient sent it.

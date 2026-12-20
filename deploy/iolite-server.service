@@ -1,5 +1,5 @@
 [Unit]
-Description=iolite-server (inbox relay and push server for Nostr)
+Description=iolite-server (private messages on Nostr)
 After=network-online.target
 Wants=network-online.target
 

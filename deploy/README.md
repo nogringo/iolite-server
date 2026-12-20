@@ -10,7 +10,7 @@ Choose the domain with care. It ends up in the public list of relays of every us
 2. In `compose.yaml`, set your domain at the top and your address in `IOLITE_SERVER_CONTACT`.
 3. Start everything: `docker compose up -d`. The first start makes the keys.
 
-`docker compose logs iolite-server` then shows the address of each service. `https://<your domain>/healthz` answers `ok`.
+`docker compose logs iolite-server` then shows the address of each service, the one of the scheduler included, which apps need to use it. `https://<your domain>/healthz` answers `ok`.
 
 To update, run `docker compose pull && docker compose up -d`.
 
@@ -27,11 +27,25 @@ The main settings come from `IOLITE_SERVER_*` variables, listed at the top of [c
 
 ## Another reverse proxy
 
-It has to pass websockets, to leave the paths as they are, and to set `X-Forwarded-For` itself rather than trust the one it receives. Turn its access logs off: they would hold the addresses of the users, and the path of a callback is enough to send messages to a device.
+It has to pass websockets, to leave the paths as they are, to take request bodies of 26 MB (`client_max_body_size` in nginx), and to set `X-Forwarded-For` itself rather than trust the one it receives. Turn its access logs off: they would hold the addresses of the users, and the path of a callback is enough to send messages to a device.
+
+## Web admin
+
+Put your npub in `admins`, or in `IOLITE_SERVER_ADMINS`, and restart the server. `https://<your domain>/admin` then opens with a Nostr extension in your browser, such as nos2x or Alby. It shows what the server holds and what fails, cancels a scheduled message or sends it again, and blocks a pubkey, an address or a network. It shows neither who the messages are for nor what they say.
+
+A blocked pubkey has no inbox and no upload here. A blocked address reaches nothing but the admin. Behind a proxy, check that `trust_proxy_headers` is on before you block an address: without it, they all come from the proxy.
+
+## Messages to send later
+
+The server sends them to other relays from its own address, which tells these relays where they come from. `publish_proxy` sends them through Tor instead, or through another SOCKS5 proxy.
+
+The scheduler does not announce itself: only who has its address can use it. `announce = true` publishes its profile on public relays, and takes the requests that come there.
 
 ## Backup
 
-`backup` writes the keys, the registrations, the push subscriptions and the requests to vanish to a single file. It can run while the server does. It leaves the messages out on purpose: a backup would keep them past their time.
+`backup` writes the keys, the registrations, the push subscriptions, the requests to vanish, the messages to send later and the list of who is blocked to a single file. It can run while the server does. It leaves the messages that arrived and the files out on purpose: a backup would keep them past their time.
+
+Do not run two servers on the same backup: both would send the messages to send later.
 
 ```sh
 umask 077   # the file holds the keys
@@ -55,7 +69,11 @@ Keep the backup private. With the keys and a callback, one can read where a devi
 
 ## Monitoring
 
-- `GET /healthz` answers 200 while the server works, and 503 when the relay cannot read its events.
+- `GET /healthz` answers 200 while the server works, and 503 when a service does not, with a line that says which one.
 - `GET /metrics` serves Prometheus metrics once `metrics_token` (or `IOLITE_SERVER_METRICS_TOKEN`) is set. Give Prometheus the token with `authorization: { credentials: <token> }`. The counts are for the whole server, never for a user.
 - The log names a push server or a push service that fails, by its host and the status only.
-- The events of the relay take 32 GB at most. Keep that much free on the disk, and watch the size of `relay/`: nothing limits yet how many bytes one sender can store, and a full relay takes no more messages.
+- Both stores have a limit, after which they refuse what is new: `inbox_relay_stored_bytes` and `file_server_stored_bytes` tell how close they are, next to `inbox_relay_stored_bytes_max` and `file_server_stored_bytes_max`. The admin warns from 80%.
+
+## Disk
+
+Keep free on the disk what the limits of [config.example.toml](../config.example.toml) allow: 32 GB for the messages, since the store can be larger than the 24 GB it holds, and 50 GB for the files. Lower `max_storage` in `[relay]` and `[files]` for a smaller disk. The messages to send later have no limit in all, only one per address: watch the size of `scheduler/`.

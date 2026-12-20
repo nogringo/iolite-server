@@ -9,8 +9,10 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use iolite_server::config::Config;
+use iolite_server::files::FileServer;
 use iolite_server::relay::InboxRelay;
 use iolite_server::{Server, Timings};
+use nostr::nips::nip44;
 use nostr::prelude::*;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -35,6 +37,9 @@ pub fn config(data_dir: &Path) -> Config {
 pub struct TestServer {
     pub addr: SocketAddr,
     pub relay: Arc<InboxRelay>,
+    pub files: Option<Arc<FileServer>>,
+    /// Who the requests to the scheduler are for.
+    pub scheduler: Option<PublicKey>,
     pub data: Arc<TempDir>,
     stop: Option<oneshot::Sender<()>>,
     stopped: tokio::task::JoinHandle<()>,
@@ -57,15 +62,20 @@ impl TestServer {
         timings.callbacks.request = Duration::from_millis(1000);
         timings.callbacks.answer_within = Duration::from_millis(500);
         timings.callbacks.suspend = Duration::from_millis(300);
+        timings.files.silence = Duration::from_millis(500);
         let server = Server::open(config, timings).await.unwrap();
         let (stop, stopped) = oneshot::channel::<()>();
         let (addr, relay) = (server.addr, server.relay.clone().unwrap());
+        let scheduler = server.scheduler.as_ref();
+        let (files, scheduler) = (server.files.clone(), scheduler.map(|s| s.keys.public_key()));
         let shutdown = async move {
             let _ = stopped.await;
         };
         Self {
             addr,
             relay,
+            files,
+            scheduler,
             data,
             stop: Some(stop),
             stopped: tokio::spawn(async move { server.run(shutdown).await.unwrap() }),
@@ -100,7 +110,11 @@ pub struct Client {
 
 impl Client {
     pub async fn connect(server: &TestServer) -> Self {
-        let url = format!("ws://{}", server.addr);
+        Self::connect_to(server, "").await
+    }
+
+    pub async fn connect_to(server: &TestServer, path: &str) -> Self {
+        let url = format!("ws://{}{path}", server.addr);
         let (socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
         Self {
             socket,
@@ -257,6 +271,24 @@ pub fn wrap_at(recipient: PublicKey, at: u64) -> (Event, Keys) {
         sign_content(&keys, Kind::GiftWrap, at, tags, &content),
         keys,
     )
+}
+
+/// Asks the scheduler to send `event` at `at`.
+pub fn job(keys: &Keys, scheduler: &PublicKey, at: u64, event: &Event, relays: &[&str]) -> Event {
+    let payload = json!({
+        "job_id": Keys::generate().public_key().to_hex(),
+        "schedule_at": at,
+        "signed_event": event,
+        "relays": relays,
+    });
+    let payload = payload.to_string();
+    let secret = keys.secret_key();
+    let content = nip44::encrypt(secret, scheduler, payload, nip44::Version::V2).unwrap();
+    let tags = [
+        Tag::public_key(*scheduler),
+        Tag::parse(["encrypted"]).unwrap(),
+    ];
+    sign_content(keys, Kind::from(5905), now(), tags, &content)
 }
 
 pub fn deletion(keys: &Keys, id: EventId) -> Event {

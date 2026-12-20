@@ -1,21 +1,30 @@
+pub mod admin;
 pub mod backup;
+pub mod blocks;
 pub mod config;
+pub mod files;
 pub mod http;
 pub mod keys;
+pub mod limits;
 pub mod metrics;
 pub mod relay;
+pub mod scheduler;
 
 use std::future::Future;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
 use nostr::types::Timestamp;
 use nostr_push_server::PushServer;
+use scheduler_dvm::Dvm;
 use tokio::net::TcpListener;
 
+use crate::blocks::Blocks;
 use crate::config::Config;
+use crate::files::FileServer;
 use crate::http::AppState;
 use crate::keys::Keys;
 use crate::metrics::Metrics;
@@ -27,11 +36,14 @@ const PURGE_EVERY: Duration = Duration::from_secs(3600);
 pub struct Timings {
     pub callbacks: relay::Timings,
     pub push: nostr_push_server::delivery::Timings,
+    pub files: files::Timings,
 }
 
 pub struct Server {
     pub addr: SocketAddr,
     pub relay: Option<Arc<InboxRelay>>,
+    pub scheduler: Option<Arc<Dvm>>,
+    pub files: Option<Arc<FileServer>>,
     listener: TcpListener,
     state: AppState,
 }
@@ -42,9 +54,9 @@ impl Server {
         // An error only says that one is there already.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
-        std::fs::create_dir_all(&config.data_dir)
-            .with_context(|| format!("cannot create {}", config.data_dir.display()))?;
+        create_data_dir(&config.data_dir)?;
         let keys = Keys::load_or_create(&config.data_dir)?;
+        let blocks = Arc::new(Blocks::load(&config.data_dir)?);
         let metrics = Arc::new(Metrics::default());
         let push = match config.push.enabled {
             true => Some(PushServer::new(
@@ -56,8 +68,21 @@ impl Server {
         };
         let relay = match config.relay.enabled {
             true => {
+                let opened = InboxRelay::open(
+                    &config,
+                    push.clone(),
+                    blocks.clone(),
+                    timings.callbacks,
+                    metrics.clone(),
+                );
+                Some(Arc::new(opened.await?))
+            }
+            false => None,
+        };
+        let files = match config.files.enabled {
+            true => {
                 let opened =
-                    InboxRelay::open(&config, push.clone(), timings.callbacks, metrics.clone());
+                    FileServer::open(&config, blocks.clone(), timings.files, metrics.clone());
                 Some(Arc::new(opened.await?))
             }
             false => None,
@@ -65,14 +90,28 @@ impl Server {
         let listener = TcpListener::bind(config.listen)
             .await
             .with_context(|| format!("cannot listen on {}", config.listen))?;
+        // Last: it sends at once what was due while the server was stopped.
+        let scheduler = match config.scheduler.enabled {
+            true => {
+                let opened =
+                    scheduler::open(&config, keys.scheduler()?, relay.clone(), blocks.clone());
+                Some(Arc::new(opened.await.context("cannot open the scheduler")?))
+            }
+            false => None,
+        };
         Ok(Self {
             addr: listener.local_addr()?,
             relay: relay.clone(),
+            scheduler: scheduler.clone(),
+            files: files.clone(),
             listener,
             state: AppState {
                 config,
                 relay,
                 push,
+                scheduler,
+                files,
+                blocks,
                 metrics,
             },
         })
@@ -82,30 +121,50 @@ impl Server {
         self,
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> anyhow::Result<()> {
-        let purge = self
-            .relay
-            .clone()
-            .map(|relay| tokio::spawn(purge_hourly(relay)));
-        let app = http::router(self.state).into_make_service_with_connect_info::<SocketAddr>();
+        let purge = tokio::spawn(purge_hourly(self.relay.clone(), self.files.clone()));
+        let app = http::router(self.state)?.into_make_service_with_connect_info::<SocketAddr>();
         axum::serve(self.listener, app)
             .with_graceful_shutdown(shutdown)
             .await?;
-        if let Some(purge) = purge {
-            purge.abort();
+        purge.abort();
+        let _ = purge.await;
+        // Before the relay, which it sends messages to.
+        if let Some(scheduler) = self.scheduler.and_then(Arc::into_inner) {
+            scheduler.shutdown().await;
         }
         if let Some(relay) = self.relay {
             relay.local.shutdown();
+        }
+        if let Some(files) = self.files {
+            files.close().await;
         }
         Ok(())
     }
 }
 
-async fn purge_hourly(relay: Arc<InboxRelay>) {
+/// Only its owner may look inside: the folder has the keys, and who has an inbox.
+pub fn create_data_dir(path: &Path) -> anyhow::Result<()> {
+    let mut folder = std::fs::DirBuilder::new();
+    folder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
+    folder
+        .create(path)
+        .with_context(|| format!("cannot create {}", path.display()))
+}
+
+async fn purge_hourly(relay: Option<Arc<InboxRelay>>, files: Option<Arc<FileServer>>) {
+    let report = |what: &str, result: anyhow::Result<usize>| match result {
+        Ok(0) => {}
+        Ok(count) => tracing::info!("deleted {count} {what} past their time"),
+        Err(e) => tracing::error!("cannot delete the {what} past their time: {e:#}"),
+    };
     loop {
-        match relay.purge(Timestamp::now()).await {
-            Ok(0) => {}
-            Ok(count) => tracing::info!("deleted {count} events past their time"),
-            Err(e) => tracing::error!("cannot delete what is past its time: {e:#}"),
+        if let Some(relay) = &relay {
+            report("events", relay.purge(Timestamp::now()).await);
+        }
+        if let Some(files) = &files {
+            report("files", files.purge(Timestamp::now()).await);
         }
         tokio::time::sleep(PURGE_EVERY).await;
     }

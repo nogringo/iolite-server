@@ -4,42 +4,46 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/nogringo/iolite-server"
-description = "The server for iolite: an inbox relay and a push server for private messages on Nostr, in one program"
+description = "The server for iolite: an inbox relay, a push server, a scheduler and a file server for private messages on Nostr, in one program"
 
 [dependencies]
 anyhow = "1.0.105"
 axum = "0.8.9"
 base64 = "0.22"
 clap = { version = "4.6.10", features = ["derive"] }
+futures-util = "0.3.34"
 getrandom = "0.4.4"
 hyper = { version = "1.13.0", features = ["server", "http1"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 nostr = { version = "0.45", features = ["std", "os-rng", "nip44"] }
 nostr-database = "0.45"
 nostr-lmdb = "0.45"
-nostr-push-server = { git = "https://github.com/nogringo/nostr-push-server", tag = "v0.2.0" }
+nostr-push-server = { git = "https://github.com/nogringo/nostr-push-server", tag = "v0.3.0" }
 nostr-sdk = { version = "0.45", features = ["local-relay"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["http2", "rustls"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+scheduler-dvm = { git = "https://github.com/nogringo/scheduler-dvm", rev = "5256f96ca47e464cfdc3877466af37f3ad3653e6" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["raw_value"] }
 sha2 = "0.11.3"
-tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "migrate", "macros"] }
+tokio = { version = "1.54.1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+tokio-util = { version = "0.7.20", features = ["io"] }
 toml = "1.2.3"
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [dev-dependencies]
 aes-gcm = "0.11.1"
-futures-util = "0.3.34"
 hkdf = "0.13.0"
 p256 = { version = "0.14.0", features = ["ecdh"] }
-reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream"] }
 tempfile = "3.27.0"
 tokio-tungstenite = "0.30.0"
 
 # The rules of the relay need the authenticated pubkey, which no release gives yet:
 # https://github.com/nostrdevkit/nostr/issues/1518
 [patch.crates-io]
-nostr-sdk = { git = "https://github.com/nogringo/scheduler-dvm", rev = "2dcca1dee7ab7ce7eb75a804c8db4fa44bb162a1" }
+nostr-sdk = { git = "https://github.com/nogringo/scheduler-dvm", rev = "5256f96ca47e464cfdc3877466af37f3ad3653e6" }

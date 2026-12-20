@@ -16,16 +16,18 @@ use nostr_database::NostrDatabase;
 use nostr_lmdb::NostrLmdb;
 use nostr_push_server::PushServer;
 use nostr_push_server::limits::AddressLimiter;
-use nostr_sdk::local_relay::{LocalRelay, LocalRelayBuilderNip42, RateLimit};
+use nostr_sdk::local_relay::{LocalRelay, LocalRelayBuilderNip42, RateLimit, WritePolicyResult};
 use serde_json::{Value, json};
 
 pub use self::push::Timings;
 use self::push::{Notifier, Verifier};
 use self::read::ReadRules;
 use self::store::InboxStore;
-use self::write::WriteRules;
+use self::write::{ClientRules, WriteRules};
+use crate::blocks::Blocks;
 use crate::config::Config;
-use crate::metrics::Metrics;
+use crate::limits::Quota;
+use crate::metrics::{Metrics, Stored};
 
 /// Where its events are, in the data folder.
 pub const DIR: &str = "relay";
@@ -39,8 +41,16 @@ pub const INBOX: Kind = Kind::InboxRelays;
 /// NIP-9a.
 pub const PUSH_SUBSCRIPTION: Kind = Kind::Custom(30390);
 
+/// A push server that others run, and that fails.
+pub struct FailingHost {
+    pub host: String,
+    /// In a row.
+    pub failures: u32,
+}
+
 pub struct InboxRelay {
     pub local: LocalRelay,
+    rules: Arc<WriteRules>,
     store: Arc<InboxStore>,
     notifier: Arc<Notifier>,
     retention: Duration,
@@ -64,6 +74,7 @@ impl InboxRelay {
     pub async fn open(
         config: &Config,
         push: Option<PushServer>,
+        blocks: Arc<Blocks>,
         timings: Timings,
         metrics: Arc<Metrics>,
     ) -> anyhow::Result<Self> {
@@ -79,14 +90,18 @@ impl InboxRelay {
             metrics.clone(),
         )?);
         let store = Arc::new(InboxStore::new(events, url.clone(), notifier.clone()));
-        let write = WriteRules {
+        let rules = Arc::new(WriteRules {
             store: store.clone(),
             verifier: Verifier::new(push, allow_private, timings)?,
+            blocks,
             events: AddressLimiter::new(config.relay.event_rate()),
+            sent: Quota::new(config.relay.bytes_per_address.0),
+            received: Quota::new(config.relay.bytes_per_recipient.0),
+            max_storage: config.relay.max_storage.0,
             retention: config.relay.retention(),
             subscriptions_per_pubkey: config.relay.subscriptions_per_pubkey,
             metrics,
-        };
+        });
         let local = LocalRelay::builder()
             .database(store.clone())
             .max_event_size(MAX_EVENT_SIZE)
@@ -96,12 +111,13 @@ impl InboxRelay {
                 notes_per_minute: 100_000,
                 ..RateLimit::default()
             })
-            .write_policy(write)
+            .write_policy(ClientRules(rules.clone()))
             .query_policy(ReadRules)
             .nip42(LocalRelayBuilderNip42::on_demand().relay_url(url))
             .build();
         Ok(Self {
             local,
+            rules,
             store,
             notifier,
             retention: config.relay.retention(),
@@ -109,12 +125,69 @@ impl InboxRelay {
         })
     }
 
+    /// What another service of this program sends, and what the relay answers. The rules are those of a
+    /// connection, but for the limits of an address.
+    pub async fn publish(&self, event: Event) -> Result<String, String> {
+        if event.as_json().len() > MAX_EVENT_SIZE {
+            return Err("blocked: the event is too large".into());
+        }
+        if event.is_expired() {
+            return Err("blocked: the event is expired".into());
+        }
+        if event.is_protected() {
+            return Err("blocked: only its author may send this event".into());
+        }
+        if event.verify().is_err() {
+            return Err("invalid: wrong id or signature".into());
+        }
+        if let WritePolicyResult::Reject {
+            prefix,
+            message,
+            status,
+        } = self.rules.admit(&event, None, None).await
+        {
+            let answer = format!("{prefix}: {message}");
+            return if status { Ok(answer) } else { Err(answer) };
+        }
+        match self.local.add_event(event).await {
+            Ok(status) if status.is_success() => Ok(String::new()),
+            Ok(_) => Err("error: the event was not kept".into()),
+            Err(e) => {
+                tracing::error!("cannot save an event: {e}");
+                Err("error: internal error".into())
+            }
+        }
+    }
+
     /// Deletes what is past its time.
     pub async fn purge(&self, now: Timestamp) -> anyhow::Result<usize> {
-        let deleted = purge::purge(&*self.store.events, now, self.retention).await?;
+        let deleted = self.store.purge(now, self.retention).await?;
         self.notifier.forget_deleted().await;
         self.store.forget_own_wraps();
         Ok(deleted)
+    }
+
+    /// The messages. The other events take next to nothing.
+    pub fn stored(&self) -> Stored {
+        Stored {
+            count: self.store.stored_count(),
+            bytes: self.store.stored_bytes(),
+            max_bytes: self.rules.max_storage,
+        }
+    }
+
+    pub async fn inboxes(&self) -> anyhow::Result<usize> {
+        Ok(self.store.events.count(Filter::new().kind(INBOX)).await?)
+    }
+
+    pub async fn push_subscriptions(&self) -> anyhow::Result<usize> {
+        let all = Filter::new().kind(PUSH_SUBSCRIPTION);
+        Ok(self.store.events.count(all).await?)
+    }
+
+    /// The push servers of others that fail, those that failed the most first.
+    pub fn failing_push_servers(&self) -> Vec<FailingHost> {
+        self.notifier.failing()
     }
 
     pub async fn is_healthy(&self) -> bool {

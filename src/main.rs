@@ -9,7 +9,7 @@ use tracing_subscriber::EnvFilter;
 #[derive(Parser)]
 #[command(
     version,
-    about = "An inbox relay and a push server for private messages on Nostr"
+    about = "An inbox relay, a push server, a scheduler and a file server for private messages on Nostr"
 )]
 struct Cli {
     /// Every command reads it.
@@ -25,7 +25,8 @@ enum Command {
     Run,
     /// Check the configuration, then exit.
     CheckConfig,
-    /// Write the keys, the inboxes and the push subscriptions to the standard output. Not the messages.
+    /// Write the keys, the inboxes, the push subscriptions, the messages to send later and the blocks to
+    /// the standard output. Not the messages nor the files that are here.
     Backup,
     /// Read a backup from the standard input, into an empty data folder.
     Restore,
@@ -69,15 +70,22 @@ async fn main() -> anyhow::Result<()> {
 }
 
 async fn run(config: Config) -> anyhow::Result<()> {
-    let (relay, push) = (config.relay.enabled, config.push.enabled);
-    let (relay_url, push_url) = (config.relay_url()?, config.push_url());
-    let server = Server::open(config, Timings::default()).await?;
+    let server = Server::open(config.clone(), Timings::default()).await?;
     tracing::info!("listening on {}", server.addr);
-    if relay {
-        tracing::info!("inbox relay: {relay_url}");
+    if server.relay.is_some() {
+        tracing::info!("inbox relay: {}", config.relay_url()?);
     }
-    if push {
-        tracing::info!("push server: {push_url}");
+    if config.push.enabled {
+        tracing::info!("push server: {}", config.push_url());
+    }
+    if let Some(scheduler) = &server.scheduler {
+        tracing::info!("scheduler: {}", scheduler.address());
+    }
+    if server.files.is_some() {
+        tracing::info!("file server: {}", config.http_url());
+    }
+    if !config.admins.is_empty() {
+        tracing::info!("admin: {}", config.admin_url());
     }
     server.run(shutdown_signal()).await?;
     tracing::info!("stopped");

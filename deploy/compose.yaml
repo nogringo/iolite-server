@@ -10,6 +10,8 @@ services:
       # Push services write there when something is wrong: a mailto: or an https: address.
       IOLITE_SERVER_CONTACT: mailto:you@example.com
       IOLITE_SERVER_TRUST_PROXY_HEADERS: "true"
+      # Who may open https://<domain>/admin, with a Nostr extension in their browser.
+      # IOLITE_SERVER_ADMINS: npub1...
     volumes:
       - data:/data
 

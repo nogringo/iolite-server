@@ -5,6 +5,7 @@ FROM rust:1.98-alpine AS build
 RUN apk add --no-cache build-base cmake
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
+COPY migrations migrations
 COPY src src
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \

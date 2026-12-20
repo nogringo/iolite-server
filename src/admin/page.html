@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>iolite-server</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-19 -19 38 38'%3E%3Crect fill='%23474b9c' x='-7' y='-7' width='14' height='14' rx='2.8' transform='translate(-10) rotate(45)'/%3E%3Crect fill='%23856313' x='-7' y='-7' width='14' height='14' rx='2.8' transform='translate(10) rotate(45)'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/admin/admin.css">
+  <script src="/admin/admin.js" defer></script>
+</head>
+<body>
+  <header id="facet">
+    <div class="column">
+      <div class="bar">
+        <span id="domain"></span>
+        <button id="logout" class="quiet" type="button" hidden>Log out</button>
+      </div>
+      <h1 id="state" role="status">Loading</h1>
+      <ul id="problems"></ul>
+      <div id="login" hidden>
+        <p>Use a key listed in <code>admins</code>, in the configuration of the server.</p>
+        <button id="enter" type="button">Log in with your Nostr extension</button>
+        <p id="login-error" role="alert"></p>
+      </div>
+    </div>
+  </header>
+  <noscript><p class="column">This page needs JavaScript.</p></noscript>
+  <main id="content" class="column" hidden>
+    <section id="services" aria-label="Services"></section>
+    <section id="scheduled" aria-labelledby="scheduled-title">
+      <h2 id="scheduled-title">Scheduled messages</h2>
+      <div id="states" class="choice" role="group" aria-label="Which messages"></div>
+      <table id="jobs">
+        <thead><tr><th scope="col">Goes out</th><th scope="col">To</th><th scope="col"><span class="unseen">Action</span></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p id="no-jobs" class="hint"></p>
+      <button id="more" class="quiet" type="button" hidden>Show more</button>
+    </section>
+    <section aria-labelledby="blocks-title">
+      <h2 id="blocks-title">Blocked</h2>
+      <p class="hint">A blocked key has no inbox and no upload here. A blocked address reaches nothing but this page.</p>
+      <form id="block">
+        <label>Key, address or network<input name="target" required autocomplete="off" spellcheck="false" placeholder="npub1..., 203.0.113.7 or 203.0.113.0/24"></label>
+        <label>Reason, for you<input name="reason" maxlength="200" autocomplete="off"></label>
+        <button type="submit">Block</button>
+      </form>
+      <p id="block-error" role="alert"></p>
+      <ul id="blocks"></ul>
+    </section>
+    <footer><span id="version"></span></footer>
+  </main>
+</body>
+</html>

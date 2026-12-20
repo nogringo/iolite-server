@@ -1,7 +1,9 @@
 use std::collections::{BTreeSet, HashSet};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use nostr::nips::nip62;
 use nostr::prelude::*;
@@ -9,7 +11,7 @@ use nostr_database::error::Error;
 use nostr_database::{DatabaseEventStatus, Features, NostrDatabase, SaveEventStatus};
 
 use super::push::Notifier;
-use super::{INBOX, PUSH_SUBSCRIPTION};
+use super::{INBOX, PUSH_SUBSCRIPTION, purge};
 
 /// The events of the relay, with the deletions of NIP-59 and NIP-62 and the push of NIP-9a.
 pub struct InboxStore {
@@ -18,6 +20,21 @@ pub struct InboxStore {
     notifier: Arc<Notifier>,
     /// Wraps about to be saved, whose recipient sent them.
     own_wraps: Mutex<HashSet<EventId>>,
+    /// The messages at the last purge, and those that came since.
+    counted: Stored,
+    added: Stored,
+}
+
+#[derive(Default)]
+struct Stored {
+    count: AtomicU64,
+    bytes: AtomicU64,
+}
+
+/// At least what an event takes in the store, which gives whole pages to all but the smallest.
+pub fn size_on_disk(event: &Event) -> u64 {
+    const PAGE: u64 = 4096;
+    (event.as_json().len() as u64).next_multiple_of(PAGE)
 }
 
 /// Who may read and delete `event`: a wrap is its recipient's, not its signer's.
@@ -49,7 +66,32 @@ impl InboxStore {
             url,
             notifier,
             own_wraps: Mutex::default(),
+            counted: Stored::default(),
+            added: Stored::default(),
         }
+    }
+
+    pub fn stored_bytes(&self) -> u64 {
+        self.counted.bytes.load(Relaxed) + self.added.bytes.load(Relaxed)
+    }
+
+    pub fn stored_count(&self) -> u64 {
+        self.counted.count.load(Relaxed) + self.added.count.load(Relaxed)
+    }
+
+    /// Deletes what is past its time, and counts what is left.
+    pub async fn purge(&self, now: Timestamp, retention: Duration) -> anyhow::Result<usize> {
+        // What comes in the meantime may be counted twice until the next purge, never missed.
+        let (count, bytes) = (
+            self.added.count.load(Relaxed),
+            self.added.bytes.load(Relaxed),
+        );
+        let purged = purge::purge(&*self.events, now, retention).await?;
+        self.counted.count.store(purged.left, Relaxed);
+        self.counted.bytes.store(purged.bytes_left, Relaxed);
+        self.added.count.fetch_sub(count, Relaxed);
+        self.added.bytes.fetch_sub(bytes, Relaxed);
+        Ok(purged.deleted)
     }
 
     pub fn is_named_by(&self, event: &Event) -> bool {
@@ -187,6 +229,8 @@ impl NostrDatabase for InboxStore {
             }
             let status = self.events.save_event(event).await?;
             if status.is_success() && event.kind == Kind::GiftWrap {
+                self.added.count.fetch_add(1, Relaxed);
+                self.added.bytes.fetch_add(size_on_disk(event), Relaxed);
                 self.notifier.announce(event.clone(), is_own);
             }
             Ok(status)

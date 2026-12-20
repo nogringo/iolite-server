@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::future::Future;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -8,12 +8,14 @@ use std::time::{Duration, Instant};
 use nostr::prelude::*;
 use nostr_database::DatabaseEventStatus;
 use nostr_database::error::Error;
-use nostr_push_server::limits::AddressLimiter;
+use nostr_push_server::limits::{AddressLimiter, network_of};
 use nostr_sdk::local_relay::{WritePolicy, WritePolicyResult};
 
 use super::PUSH_SUBSCRIPTION;
 use super::push::Verifier;
-use super::store::{InboxStore, all_of};
+use super::store::{InboxStore, all_of, size_on_disk};
+use crate::blocks::Blocks;
+use crate::limits::Quota;
 use crate::metrics::Metrics;
 
 /// How far ahead of the server the clock of a client may be.
@@ -23,7 +25,11 @@ const MAX_AHEAD: Duration = Duration::from_secs(15 * 60);
 pub struct WriteRules {
     pub store: Arc<InboxStore>,
     pub verifier: Verifier,
+    pub blocks: Arc<Blocks>,
     pub events: AddressLimiter,
+    pub sent: Quota<IpAddr>,
+    pub received: Quota<PublicKey>,
+    pub max_storage: u64,
     pub retention: Duration,
     pub subscriptions_per_pubkey: usize,
     pub metrics: Arc<Metrics>,
@@ -41,6 +47,7 @@ enum Refusal {
     Blocked(Cow<'static, str>),
     Invalid(Cow<'static, str>),
     RateLimited(Cow<'static, str>),
+    Full,
     Store(Error),
 }
 
@@ -50,6 +57,7 @@ impl From<Error> for Refusal {
     }
 }
 
+const SLOW_DOWN: Refusal = Refusal::RateLimited(Cow::Borrowed("slow down"));
 const ALREADY_HERE: Refusal = Refusal::Duplicate("already have this event");
 
 fn blocked(reason: &'static str) -> Refusal {
@@ -61,14 +69,20 @@ fn invalid(reason: impl Into<Cow<'static, str>>) -> Refusal {
 }
 
 impl WriteRules {
+    /// `from` is none for what another service of this program sends: it counts addresses itself.
     async fn check(
         &self,
         event: &Event,
-        addr: &SocketAddr,
+        from: Option<IpAddr>,
         reader: Option<&PublicKey>,
     ) -> Result<(), Refusal> {
-        if !self.events.allow(addr.ip(), Instant::now()) {
-            return Err(Refusal::RateLimited("slow down".into()));
+        if let Some(ip) = from {
+            if self.blocks.has_address(ip) {
+                return Err(blocked("not welcome here"));
+            }
+            if !self.events.allow(ip, Instant::now()) {
+                return Err(SLOW_DOWN);
+            }
         }
         if self.store.events.check_id(&event.id).await? == DatabaseEventStatus::Saved {
             return Err(ALREADY_HERE);
@@ -78,11 +92,11 @@ impl WriteRules {
             return Err(invalid("dated in the future"));
         }
         match event.kind {
-            Kind::GiftWrap => self.check_wrap(event, now, reader).await,
+            Kind::GiftWrap => self.check_wrap(event, now, from, reader).await,
             Kind::InboxRelays => self.check_inbox(event).await,
             Kind::EventDeletion => self.check_deletion(event).await,
             Kind::RequestToVanish => self.check_vanish(event).await,
-            kind if kind == PUSH_SUBSCRIPTION => self.check_subscription(event, addr).await,
+            kind if kind == PUSH_SUBSCRIPTION => self.check_subscription(event, from).await,
             _ => Err(blocked("this relay only takes private messages")),
         }
     }
@@ -91,6 +105,7 @@ impl WriteRules {
         &self,
         wrap: &Event,
         now: Timestamp,
+        from: Option<IpAddr>,
         reader: Option<&PublicKey>,
     ) -> Result<(), Refusal> {
         let mut recipients = wrap.tags.public_keys();
@@ -103,7 +118,7 @@ impl WriteRules {
                 "too old, this relay keeps messages for {days} days"
             )));
         }
-        if !self.store.has_inbox(recipient).await? {
+        if self.blocks.has_pubkey(&recipient) || !self.store.has_inbox(recipient).await? {
             return Err(blocked("the recipient has no inbox here"));
         }
         // Maybe a new message: wraps are dated up to two days back. Its sender must know that it is not here.
@@ -118,13 +133,40 @@ impl WriteRules {
         if self.store.is_deleted(wrap).await? {
             return Err(ALREADY_HERE);
         }
+        self.check_room(wrap, recipient, from)?;
         if reader == Some(&recipient) {
             self.store.expect_own_wrap(wrap.id);
         }
         Ok(())
     }
 
+    fn check_room(
+        &self,
+        wrap: &Event,
+        recipient: PublicKey,
+        from: Option<IpAddr>,
+    ) -> Result<(), Refusal> {
+        let (size, now) = (size_on_disk(wrap), Instant::now());
+        if self.store.stored_bytes() + size > self.max_storage {
+            return Err(Refusal::Full);
+        }
+        let network = from.map(network_of);
+        if network.is_some_and(|network| !self.sent.take(network, size, now)) {
+            return Err(SLOW_DOWN);
+        }
+        if !self.received.take(recipient, size, now) {
+            if let Some(network) = network {
+                self.sent.give_back(&network, size);
+            }
+            return Err(SLOW_DOWN);
+        }
+        Ok(())
+    }
+
     async fn check_inbox(&self, list: &Event) -> Result<(), Refusal> {
+        if self.blocks.has_pubkey(&list.pubkey) {
+            return Err(blocked("not welcome here"));
+        }
         let current = self.check_version(list).await?;
         let was_named = current.is_some_and(|current| self.store.is_named_by(&current));
         if !was_named && !self.store.is_named_by(list) {
@@ -136,9 +178,11 @@ impl WriteRules {
     async fn check_subscription(
         &self,
         subscription: &Event,
-        addr: &SocketAddr,
+        from: Option<IpAddr>,
     ) -> Result<(), Refusal> {
-        if !self.store.has_inbox(subscription.pubkey).await? {
+        if self.blocks.has_pubkey(&subscription.pubkey)
+            || !self.store.has_inbox(subscription.pubkey).await?
+        {
             return Err(blocked("you have no inbox here"));
         }
         if !self.store.is_named_by(subscription) {
@@ -155,7 +199,7 @@ impl WriteRules {
             }
         }
         self.verifier
-            .check(subscription, addr.ip())
+            .check(subscription, from.unwrap_or(Ipv4Addr::LOCALHOST.into()))
             .await
             .map_err(|e| match e.is_busy {
                 true => Refusal::RateLimited(e.reason.into()),
@@ -215,33 +259,51 @@ impl WriteRules {
     }
 }
 
-impl WritePolicy for WriteRules {
+impl WriteRules {
+    pub async fn admit(
+        &self,
+        event: &Event,
+        from: Option<IpAddr>,
+        reader: Option<&PublicKey>,
+    ) -> WritePolicyResult {
+        let Err(refusal) = self.check(event, from, reader).await else {
+            self.metrics.accepted.add();
+            return WritePolicyResult::Accept;
+        };
+        if let Refusal::Duplicate(message) = refusal {
+            return WritePolicyResult::ok_msg(MachineReadablePrefix::Duplicate, message);
+        }
+        self.metrics.refused.add();
+        let (prefix, message) = match refusal {
+            Refusal::Blocked(reason) => (MachineReadablePrefix::Blocked, reason),
+            Refusal::Invalid(reason) => (MachineReadablePrefix::Invalid, reason),
+            Refusal::RateLimited(reason) => (MachineReadablePrefix::RateLimited, reason),
+            Refusal::Duplicate(reason) => (MachineReadablePrefix::Duplicate, reason.into()),
+            Refusal::Full => {
+                tracing::error!("the relay is full, and refuses messages");
+                let reason = "this relay is full, try again later";
+                (MachineReadablePrefix::Error, reason.into())
+            }
+            Refusal::Store(e) => {
+                tracing::error!("cannot check an event: {e}");
+                (MachineReadablePrefix::Error, "internal error".into())
+            }
+        };
+        WritePolicyResult::reject(prefix, message)
+    }
+}
+
+/// The rules, for what comes over a connection.
+#[derive(Debug)]
+pub struct ClientRules(pub Arc<WriteRules>);
+
+impl WritePolicy for ClientRules {
     fn admit_event<'a>(
         &'a self,
         event: &'a Event,
         addr: &'a SocketAddr,
         public_key: Option<&'a PublicKey>,
     ) -> Pin<Box<dyn Future<Output = WritePolicyResult> + Send + 'a>> {
-        Box::pin(async move {
-            let Err(refusal) = self.check(event, addr, public_key).await else {
-                self.metrics.accepted.add();
-                return WritePolicyResult::Accept;
-            };
-            if let Refusal::Duplicate(message) = refusal {
-                return WritePolicyResult::ok_msg(MachineReadablePrefix::Duplicate, message);
-            }
-            self.metrics.refused.add();
-            let (prefix, message) = match refusal {
-                Refusal::Blocked(reason) => (MachineReadablePrefix::Blocked, reason),
-                Refusal::Invalid(reason) => (MachineReadablePrefix::Invalid, reason),
-                Refusal::RateLimited(reason) => (MachineReadablePrefix::RateLimited, reason),
-                Refusal::Duplicate(reason) => (MachineReadablePrefix::Duplicate, reason.into()),
-                Refusal::Store(e) => {
-                    tracing::error!("cannot check an event: {e}");
-                    (MachineReadablePrefix::Error, "internal error".into())
-                }
-            };
-            WritePolicyResult::reject(prefix, message)
-        })
+        Box::pin(self.0.admit(event, Some(addr.ip()), public_key))
     }
 }

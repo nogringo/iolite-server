@@ -3,16 +3,24 @@ use std::time::Duration;
 use nostr::prelude::*;
 use nostr_database::NostrDatabase;
 
+use super::store::size_on_disk;
 use super::{INBOX, PUSH_SUBSCRIPTION};
 
 const DAY: Duration = Duration::from_secs(24 * 3600);
+
+pub struct Purged {
+    pub deleted: usize,
+    /// The messages that stay.
+    pub left: u64,
+    pub bytes_left: u64,
+}
 
 /// A kind 62 stays whatever it says: it keeps what it deleted from coming back.
 pub async fn purge(
     events: &dyn NostrDatabase,
     now: Timestamp,
     retention: Duration,
-) -> anyhow::Result<usize> {
+) -> anyhow::Result<Purged> {
     let oldest = now - retention;
     let mut over: Vec<EventId> = Vec::new();
 
@@ -37,20 +45,21 @@ pub async fn purge(
             .map(|e| e.id),
     );
     // Day by day, to never hold all the messages in memory.
-    let mut day = oldest;
+    let (mut left, mut bytes_left) = (0, 0);
+    let mut day = oldest + Duration::from_secs(1);
     while day <= now + DAY {
         let wraps = Filter::new()
             .kind(Kind::GiftWrap)
             .since(day)
-            .until(day + DAY);
-        over.extend(
-            events
-                .query(wraps)
-                .await?
-                .iter()
-                .filter(is_expired)
-                .map(|e| e.id),
-        );
+            .until(Timestamp::from_secs((day + DAY).as_secs() - 1));
+        for wrap in events.query(wraps).await? {
+            if wrap.is_expired_at(now) {
+                over.push(wrap.id);
+            } else {
+                left += 1;
+                bytes_left += size_on_disk(&wrap);
+            }
+        }
         day = day + DAY;
     }
 
@@ -61,5 +70,9 @@ pub async fn purge(
             .delete(Filter::new().ids(ids.iter().copied()))
             .await?;
     }
-    Ok(over.len())
+    Ok(Purged {
+        deleted: over.len(),
+        left,
+        bytes_left,
+    })
 }

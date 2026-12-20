@@ -1,19 +1,25 @@
-//! What is worth keeping: the keys, who has an inbox, their push subscriptions, and who asked to be forgotten.
-//! Never the messages: a backup would keep them past their time.
+//! What is worth keeping: the keys, who has an inbox, their push subscriptions, who asked to be forgotten,
+//! the messages to send later, and who is shut out.
+//! Never the messages nor the files that are here: a backup would keep them past their time.
 
 use std::path::Path;
 
 use anyhow::{Context, ensure};
 use nostr::prelude::*;
+use scheduler_dvm::jobs::job_request_kind;
 use serde::{Deserialize, Serialize};
 
+use crate::blocks::{self, Block};
 use crate::keys::{self, Keys};
 use crate::relay::{self, INBOX, PUSH_SUBSCRIPTION};
+use crate::{files, scheduler};
 
 /// The first line. The events follow, one per line.
 #[derive(Serialize, Deserialize)]
 struct Header {
     keys: Keys,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    blocks: Vec<Block>,
     /// Tells a backup that was cut short.
     events: usize,
 }
@@ -29,10 +35,12 @@ pub async fn save(data_dir: &Path) -> anyhow::Result<Backup> {
         Keys::load(data_dir)?.with_context(|| format!("{} has no keys", data_dir.display()))?;
     let events = relay::open_events(data_dir).await?;
     let kept = Filter::new().kinds([INBOX, PUSH_SUBSCRIPTION, Kind::RequestToVanish]);
-    let events = events.query(kept).await?;
+    let mut events: Vec<Event> = events.query(kept).await?.into_iter().collect();
+    events.extend(scheduler_dvm::backup::pending_requests(&scheduler::dir(data_dir)).await?);
 
     let header = Header {
         keys,
+        blocks: blocks::read(data_dir)?,
         events: events.len(),
     };
     let mut text = serde_json::to_string(&header)? + "\n";
@@ -64,16 +72,32 @@ pub async fn restore(backup: &str, data_dir: &Path) -> anyhow::Result<usize> {
         events.len(),
         header.events
     );
+    let data = [
+        keys::FILE,
+        blocks::FILE,
+        relay::DIR,
+        scheduler::DIR,
+        files::DIR,
+    ];
     ensure!(
-        !data_dir.join(keys::FILE).exists() && !data_dir.join(relay::DIR).exists(),
+        !data.iter().any(|name| data_dir.join(name).exists()),
         "{} already has data",
         data_dir.display()
     );
-    std::fs::create_dir_all(data_dir)?;
+    crate::create_data_dir(data_dir)?;
     header.keys.save(data_dir)?;
+    if !header.blocks.is_empty() {
+        blocks::write(&data_dir.join(blocks::FILE), &header.blocks)?;
+    }
+    let (requests, others): (Vec<Event>, Vec<Event>) =
+        (events.iter().cloned()).partition(|event| event.kind == job_request_kind());
     let store = relay::open_events(data_dir).await?;
-    for event in &events {
+    for event in &others {
         store.save_event(event).await?;
+    }
+    if !requests.is_empty() {
+        let dir = scheduler::dir(data_dir);
+        scheduler_dvm::backup::restore_requests(&dir, &requests).await?;
     }
     Ok(events.len())
 }

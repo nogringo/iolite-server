@@ -4,16 +4,22 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
+use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{any, get};
 use hyper_util::rt::TokioIo;
 use nostr_push_server::PushServer;
 use nostr_push_server::http::client_addr;
+use scheduler_dvm::Dvm;
 use sha2::{Digest, Sha256};
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+use tower::ServiceExt;
 
+use crate::admin;
+use crate::blocks::Blocks;
 use crate::config::Config;
+use crate::files::FileServer;
 use crate::metrics::Metrics;
 use crate::relay::InboxRelay;
 
@@ -21,20 +27,58 @@ pub struct AppState {
     pub config: Config,
     pub relay: Option<Arc<InboxRelay>>,
     pub push: Option<PushServer>,
+    pub scheduler: Option<Arc<Dvm>>,
+    pub files: Option<Arc<FileServer>>,
+    pub blocks: Arc<Blocks>,
     pub metrics: Arc<Metrics>,
 }
 
-pub fn router(state: AppState) -> Router {
-    let push = state.push.as_ref().map(PushServer::router);
-    let router = Router::new()
+pub fn router(state: AppState) -> anyhow::Result<Router> {
+    let state = Arc::new(state);
+    let mut router = Router::new()
         .route("/", get(root).options(preflight))
         .route("/healthz", get(health))
         .route("/metrics", get(metrics))
-        .with_state(Arc::new(state));
-    match push {
-        Some(push) => router.nest("/push", push),
-        None => router,
+        .with_state(state.clone());
+    if let Some(push) = &state.push {
+        router = router.nest("/push", push.router());
     }
+    if let Some(scheduler) = &state.scheduler {
+        let scheduler = scheduler.router();
+        let with_last_slash = scheduler.clone();
+        // Some clients add it to the address of a relay, and `nest` does not take it.
+        let with_last_slash = any(move |mut request: Request| {
+            *request.uri_mut() = Uri::from_static("/");
+            with_last_slash.oneshot(request)
+        });
+        router = router
+            .nest("/scheduler", scheduler)
+            .route("/scheduler/", with_last_slash);
+    }
+    if let Some(files) = &state.files {
+        router = router.merge(files.router());
+    }
+    let shut_out = axum::middleware::from_fn_with_state(state.clone(), shut_out);
+    router = router.layer(shut_out);
+    // After it: nobody can shut themselves out of the admin.
+    Ok(match state.config.admins.is_empty() {
+        true => router,
+        false => router.nest("/admin", admin::router(state)?),
+    })
+}
+
+async fn shut_out(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let trusted = state.config.trust_proxy_headers;
+    let client = client_addr(request.headers(), peer.ip(), trusted);
+    if state.blocks.has_address(client) {
+        return (StatusCode::FORBIDDEN, "not welcome here").into_response();
+    }
+    next.run(request).await
 }
 
 /// NIP-11 wants them.
@@ -126,6 +170,21 @@ fn page(config: &Config) -> String {
             escape(&config.push_url())
         );
     }
+    if config.scheduler.enabled
+        && let Ok(url) = config.scheduler_url()
+    {
+        services += &format!(
+            "<li>Scheduler, to send a message later: <code>{}</code></li>",
+            escape(url.as_str())
+        );
+    }
+    if config.files.enabled {
+        services += &format!(
+            "<li>File server for encrypted files, kept {} days: <code>{}</code></li>",
+            config.files.retention_days,
+            escape(&config.http_url())
+        );
+    }
     format!(
         "<!doctype html><html lang=en><meta charset=utf-8>\
          <meta name=viewport content=\"width=device-width\"><title>iolite-server</title>\
@@ -142,14 +201,34 @@ fn escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
+impl AppState {
+    /// What does not work, in words.
+    pub async fn failing(&self) -> Vec<&'static str> {
+        let mut failing = Vec::new();
+        if let Some(relay) = &self.relay
+            && !relay.is_healthy().await
+        {
+            failing.push("the relay cannot read its events");
+        }
+        if let Some(scheduler) = &self.scheduler
+            && !scheduler.is_healthy().await
+        {
+            failing.push("the scheduler does not work");
+        }
+        if let Some(files) = &self.files
+            && !files.is_healthy().await
+        {
+            failing.push("the file server cannot read its list of files");
+        }
+        failing
+    }
+}
+
 async fn health(State(state): State<Arc<AppState>>) -> Response {
-    match &state.relay {
-        Some(relay) if !relay.is_healthy().await => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "the relay cannot read its events",
-        )
-            .into_response(),
-        _ => "ok".into_response(),
+    let failing = state.failing().await;
+    match failing.is_empty() {
+        true => "ok".into_response(),
+        false => (StatusCode::SERVICE_UNAVAILABLE, failing.join("\n")).into_response(),
     }
 }
 
@@ -172,11 +251,20 @@ async fn metrics(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Resp
             .into_response();
     }
     let mut text = String::new();
-    if state.relay.is_some() {
-        text += &state.metrics.render();
+    if let Some(relay) = &state.relay {
+        text += &state.metrics.render_relay(&relay.stored());
     }
     if let Some(push) = &state.push {
         text += &push.metrics();
+    }
+    if let Some(scheduler) = &state.scheduler {
+        match scheduler.metrics().await {
+            Ok(metrics) => text += &metrics,
+            Err(e) => tracing::error!("cannot read the metrics of the scheduler: {e:#}"),
+        }
+    }
+    if let Some(files) = &state.files {
+        text += &state.metrics.render_files(&files.stored());
     }
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], text).into_response()
 }

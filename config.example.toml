@@ -1,7 +1,9 @@
 # Copy to config.toml. Only domain and contact have no default, the rest shows it.
 # These variables override the file: IOLITE_SERVER_DOMAIN, IOLITE_SERVER_CONTACT, IOLITE_SERVER_DATA_DIR,
 # IOLITE_SERVER_LISTEN, IOLITE_SERVER_TRUST_PROXY_HEADERS, IOLITE_SERVER_HTTPS, IOLITE_SERVER_METRICS_TOKEN,
-# and IOLITE_SERVER_RELAY and IOLITE_SERVER_PUSH, which turn a service on or off.
+# IOLITE_SERVER_ADMINS (comma separated), IOLITE_SERVER_PUBLISH_PROXY, IOLITE_SERVER_FILES_MAX_STORAGE,
+# and IOLITE_SERVER_RELAY, IOLITE_SERVER_PUSH, IOLITE_SERVER_SCHEDULER and IOLITE_SERVER_FILES, which turn a
+# service on or off.
 
 # Where the world finds the server. Changing it later cuts every user off.
 domain = "iolite.example.com"
@@ -18,14 +20,23 @@ https = true
 # Serves /metrics to clients that send this bearer token. Without it, /metrics answers 404.
 # metrics_token = "at least 16 random characters"
 
+# Who may open the web admin, at /admin, with a Nostr extension in their browser. Without any, it is not served.
+# admins = ["npub1..."]
+
 [relay]
 enabled = true
 name = "iolite-server"
 # How long a message is kept after its date, which may be up to two days before it was sent.
 retention_days = 30
+# All messages together, 28 GB at most. Beyond it, new ones are refused until older ones go.
+# Keep 32 GB free on the disk: the file of the store can grow to that.
+max_storage = "24 GB"
 # An address, or an IPv6 /64 network, sends this many events at once, then so many per second.
 events_burst = 300
 events_per_second = 10
+# What it sends in a day, and what one person receives in a day.
+bytes_per_address = "500 MB"
+bytes_per_recipient = "200 MB"
 # One per device.
 subscriptions_per_pubkey = 20
 # Also calls other push servers in http and on private addresses.
@@ -48,3 +59,25 @@ seconds_per_message = 15
 max_pending = 10000
 # Requests at once to one push service.
 per_push_service = 100
+
+[scheduler]
+enabled = true
+# Tells public relays about the scheduler, and takes the requests that come there. Anyone who has its address
+# can use it anyway.
+announce = false
+# What goes to other relays passes through this SOCKS5 proxy, so they do not see the address of the server.
+# With Tor, each connection gets its own circuit. When the proxy does not answer, nothing goes out.
+# publish_proxy = "socks5://127.0.0.1:9050"
+# What an address, or an IPv6 /64 network, schedules in a day.
+bytes_per_address = "100 MB"
+
+[files]
+enabled = true
+# How long a file is kept after its upload.
+retention_days = 28
+# All files together. Beyond it, new ones are refused until older ones go.
+max_storage = "50 GB"
+# One file, before its encryption.
+max_file = "25 MB"
+# What an address, or an IPv6 /64 network, sends in a day.
+bytes_per_address = "1 GB"

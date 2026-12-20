@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use common::*;
 use iolite_server::backup;
+use iolite_server::config::Bytes;
 use nostr::prelude::*;
 use serde_json::{Value, json};
 
@@ -495,4 +496,52 @@ async fn keeps_its_data_over_a_restart_and_a_backup() {
     let mut client = Client::connect_as(&server, &keys).await;
     assert_eq!(client.query(json!({ "kinds": [1059] })).await, Ok(vec![]));
     client.accepts(&wrap).await;
+}
+
+#[tokio::test]
+async fn limits_the_bytes_of_an_address_and_of_a_recipient() {
+    let page = 4096;
+    let server = TestServer::start_with(|config| {
+        config.relay.bytes_per_address = Bytes(5 * page);
+        config.relay.bytes_per_recipient = Bytes(3 * page);
+    })
+    .await;
+    let (alice, mut client) = server.member().await;
+    let (bob, _) = server.member().await;
+    for _ in 0..3 {
+        client.accepts(&wrap_for(alice.public_key())).await;
+    }
+    let one_more = wrap_for(alice.public_key());
+    client.refuses(&one_more, "rate-limited: slow down").await;
+
+    // what Alice could not get was not counted for the address
+    for _ in 0..2 {
+        client.accepts(&wrap_for(bob.public_key())).await;
+    }
+    let one_more = wrap_for(bob.public_key());
+    client.refuses(&one_more, "rate-limited: slow down").await;
+}
+
+#[tokio::test]
+async fn refuses_messages_before_the_store_is_full() {
+    let server = TestServer::start_with(|config| config.relay.max_storage = Bytes(2 * 4096)).await;
+    let (keys, mut client) = server.member().await;
+    let first = wrap_for(keys.public_key());
+    client.accepts(&first).await;
+    client.accepts(&wrap_for(keys.public_key())).await;
+    let third = wrap_for(keys.public_key());
+    let full = "error: this relay is full, try again later";
+    client.refuses(&third, full).await;
+
+    client.accepts(&deletion(&keys, first.id)).await;
+    server.relay.purge(Timestamp::now()).await.unwrap();
+    assert_eq!(server.relay.stored().count, 1);
+    client.accepts(&third).await;
+    client.refuses(&wrap_for(keys.public_key()), full).await;
+
+    // the count is there again after a restart
+    drop(client);
+    let data = server.stop().await;
+    let server = TestServer::start_in(data, |_| {}).await;
+    eventually(async || server.relay.stored().count == 2).await;
 }
