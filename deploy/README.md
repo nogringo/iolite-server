@@ -1,6 +1,6 @@
 # Deploying iolite-server
 
-Two ways to run it: Docker Compose (the server and Caddy), or the binary under systemd behind Caddy. In both cases Caddy handles TLS. The server needs a domain that points to the machine, and ports 80 and 443.
+Three ways to run it: Docker Compose (the server and Caddy), Docker Compose behind a reverse proxy that the machine already runs, or the binary under systemd behind Caddy. In each case the proxy handles TLS. The server needs a domain that points to the machine, and a proxy that answers on ports 80 and 443.
 
 Choose the domain with care. It ends up in the public list of relays of every user, and changing it later means that each of them has to sign a new one.
 
@@ -17,6 +17,42 @@ To update, run `docker compose pull && docker compose up -d`.
 The image is built for `linux/amd64` and `linux/arm64`, and runs as a non-root user on a distroless base. `latest` and `X.Y.Z` follow the `vX.Y.Z` release tags, `main` follows the `main` branch, and `sha-<commit>` pins a single build.
 
 The main settings come from `IOLITE_SERVER_*` variables, listed at the top of [config.example.toml](../config.example.toml). For the others, mount your own file at `/etc/iolite-server/config.toml`, with `data_dir = "/data"` and `listen = "0.0.0.0:8080"`.
+
+## Docker behind a reverse proxy you already have
+
+When a proxy already holds ports 80 and 443 for other sites, run the server alone and add a site to that proxy. This `compose.yaml` replaces the one of this folder:
+
+```yaml
+services:
+  iolite-server:
+    image: ghcr.io/nogringo/iolite-server:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      IOLITE_SERVER_DOMAIN: iolite.example.com
+      IOLITE_SERVER_CONTACT: mailto:you@example.com
+      IOLITE_SERVER_TRUST_PROXY_HEADERS: "true"
+    volumes:
+      - data:/data
+
+volumes:
+  data:
+```
+
+Keep `127.0.0.1` in front of the port. Without it, anyone can reach the server around the proxy, and choose the address it sees in `X-Forwarded-For`. If 8080 is taken on the machine, change the first number only: `127.0.0.1:8081:8080`.
+
+With Caddy, add this site to its Caddyfile, without access logs, then reload it:
+
+```
+iolite.example.com {
+	reverse_proxy 127.0.0.1:8080
+}
+```
+
+For nginx and the others, see [Another reverse proxy](#another-reverse-proxy). A proxy that runs in a container does not reach the `127.0.0.1` of the machine: put both containers on the same Docker network, remove `ports`, and send the site to `iolite-server:8080`.
+
+The logs, the updates and the backups work as with the other `compose.yaml`.
 
 ## systemd
 
