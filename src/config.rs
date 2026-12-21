@@ -110,7 +110,7 @@ impl Default for Relay {
     fn default() -> Self {
         Self {
             enabled: true,
-            name: "iolite-server".into(),
+            name: "iolite".into(),
             retention_days: 30,
             max_storage: Bytes::giga(24),
             events_burst: 300,

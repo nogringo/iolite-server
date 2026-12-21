@@ -29,7 +29,7 @@ https = true
 
 [relay]
 enabled = true
-name = "iolite-server"
+name = "iolite"
 # How long a message is kept after its date, which may be up to two days before it was sent.
 retention_days = 30
 # All messages together, 28 GB at most. Beyond it, new ones are refused until older ones go.
