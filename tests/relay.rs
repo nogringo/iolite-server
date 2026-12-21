@@ -419,6 +419,40 @@ async fn slows_down_an_address() {
         .await;
 }
 
+async fn information(server: &TestServer) -> Value {
+    let http = reqwest::Client::new();
+    let document = http
+        .get(server.http("/"))
+        .header("accept", "application/nostr+json");
+    document.send().await.unwrap().json().await.unwrap()
+}
+
+#[tokio::test]
+async fn names_its_operator_only_when_asked_to() {
+    let admin = Keys::generate().public_key().to_hex();
+    let server = TestServer::start_with(|config| config.admins = vec![admin]).await;
+    let document = information(&server).await;
+    assert!(document.get("pubkey").is_none() && document.get("contact").is_none());
+
+    let operator = Keys::generate().public_key();
+    let npub = operator.to_bech32().unwrap();
+    let server = TestServer::start_with(|config| config.operator = Some(npub)).await;
+    assert_eq!(information(&server).await["pubkey"], operator.to_hex());
+}
+
+#[tokio::test]
+async fn has_an_icon_that_web_apps_can_read() {
+    let server = TestServer::start().await;
+    let document = information(&server).await;
+    assert_eq!(document["icon"], "https://iolite.example.com/icon.png");
+    let icon = reqwest::get(server.http("/icon.png")).await.unwrap();
+    assert_eq!(icon.status(), 200);
+    assert_eq!(icon.headers()["content-type"], "image/png");
+    assert_eq!(icon.headers()["access-control-allow-origin"], "*");
+    let icon = icon.bytes().await.unwrap();
+    assert!(icon.starts_with(b"\x89PNG\r\n\x1a\n"));
+}
+
 #[tokio::test]
 async fn says_what_it_is() {
     let server = TestServer::start().await;

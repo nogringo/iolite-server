@@ -55,6 +55,8 @@ pub struct InboxRelay {
     notifier: Arc<Notifier>,
     retention: Duration,
     name: String,
+    icon: String,
+    operator: Option<PublicKey>,
 }
 
 pub async fn open_events(data_dir: &Path) -> anyhow::Result<Arc<dyn NostrDatabase>> {
@@ -122,6 +124,8 @@ impl InboxRelay {
             notifier,
             retention: config.relay.retention(),
             name: config.relay.name.clone(),
+            icon: config.icon_url(),
+            operator: config.operator_key()?,
         })
     }
 
@@ -201,12 +205,13 @@ impl InboxRelay {
     /// NIP-11.
     pub fn information(&self) -> Value {
         let days = self.retention.as_secs() / 86400;
-        json!({
+        let mut information = json!({
             "name": self.name,
+            // apps cut a longer one
             "description": format!(
-                "Receives private messages (NIP-17) for those who name it in their kind 10050, shows \
-                 each one to its recipient only, and deletes it after {days} days.",
+                "Keeps private messages for {days} days and shows each one to its recipient only.",
             ),
+            "icon": self.icon,
             "software": env!("CARGO_PKG_REPOSITORY"),
             "version": env!("CARGO_PKG_VERSION"),
             "supported_nips": [1, 9, 11, 17, 40, 42, 45, 59, 62, 70, 77, "9a"],
@@ -220,6 +225,10 @@ impl InboxRelay {
                 "payment_required": false,
                 "restricted_writes": true,
             },
-        })
+        });
+        if let Some(operator) = self.operator {
+            information["pubkey"] = operator.to_hex().into();
+        }
+        information
     }
 }

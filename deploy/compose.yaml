@@ -12,6 +12,8 @@ services:
       IOLITE_SERVER_TRUST_PROXY_HEADERS: "true"
       # Who may open https://<domain>/admin, with a Nostr extension in their browser.
       # IOLITE_SERVER_ADMINS: npub1...
+      # Who runs the server, shown to everyone by the apps that present the relay.
+      # IOLITE_SERVER_OPERATOR: npub1...
     volumes:
       - data:/data
 

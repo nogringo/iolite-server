@@ -34,6 +34,9 @@ pub struct Config {
     /// Who may open the web admin, as npub or in hex. Without any, it is not served.
     #[serde(default)]
     pub admins: Vec<String>,
+    /// Who runs the server, as npub or in hex. Public, unlike `admins` and `contact`.
+    #[serde(default)]
+    pub operator: Option<String>,
     #[serde(default)]
     pub relay: Relay,
     #[serde(default)]
@@ -249,6 +252,9 @@ impl Config {
             let admins = admins.split(',').map(str::trim);
             self.admins = admins.filter(|a| !a.is_empty()).map(String::from).collect();
         }
+        if let Ok(operator) = std::env::var("IOLITE_SERVER_OPERATOR") {
+            self.operator = Some(operator).filter(|o| !o.is_empty());
+        }
         if let Ok(proxy) = std::env::var("IOLITE_SERVER_PUBLISH_PROXY") {
             self.scheduler.publish_proxy = Some(proxy).filter(|p| !p.is_empty());
         }
@@ -304,6 +310,7 @@ impl Config {
             "a limit of the files is too low"
         );
         self.admin_keys()?;
+        self.operator_key()?;
         self.publish_proxy()?;
         self.push_settings().validate()
     }
@@ -345,6 +352,17 @@ impl Config {
         admins
             .map(|a| parse_pubkey(a).with_context(|| format!("invalid admin: {a}")))
             .collect()
+    }
+
+    pub fn operator_key(&self) -> anyhow::Result<Option<PublicKey>> {
+        let operator = self.operator.as_deref();
+        operator
+            .map(|o| parse_pubkey(o).with_context(|| format!("invalid operator: {o}")))
+            .transpose()
+    }
+
+    pub fn icon_url(&self) -> String {
+        format!("{}/icon.png", self.http_url())
     }
 
     pub fn push_settings(&self) -> push::Settings {
@@ -414,6 +432,7 @@ mod tests {
         assert!(refuses(|c| c.files.max_storage = Bytes::mega(1)));
         assert!(refuses(|c| c.admins = vec!["me".into()]));
         assert!(refuses(|c| c.admins = vec!["ab".repeat(31)]));
+        assert!(refuses(|c| c.operator = Some("me".into())));
         assert!(refuses(
             |c| c.scheduler.publish_proxy = Some("tor:9050".into())
         ));

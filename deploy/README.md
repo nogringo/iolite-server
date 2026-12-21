@@ -65,6 +65,10 @@ The logs, the updates and the backups work as with the other `compose.yaml`.
 
 It has to pass websockets, to leave the paths as they are, to take request bodies of 26 MB (`client_max_body_size` in nginx), and to set `X-Forwarded-For` itself rather than trust the one it receives. Turn its access logs off: they would hold the addresses of the users, and the path of a callback is enough to send messages to a device.
 
+## Who runs it
+
+Put your npub in `operator`, or in `IOLITE_SERVER_OPERATOR`, for the relay to say who runs it in its NIP-11 document. Apps such as iolite show it to people who choose where their messages arrive. It is public, and has nothing to do with `admins` nor with `contact`, which the relay never shows. Without it, the relay names nobody.
+
 ## Web admin
 
 Put your npub in `admins`, or in `IOLITE_SERVER_ADMINS`, and restart the server. `https://<your domain>/admin` then opens with a Nostr extension in your browser, such as nos2x or Alby. It shows what the server holds and what fails, cancels a scheduled message or sends it again, and blocks a pubkey, an address or a network. It shows neither who the messages are for nor what they say.

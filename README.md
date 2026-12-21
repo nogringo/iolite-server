@@ -44,6 +44,7 @@ The relay is then at `ws://127.0.0.1:8080`. Without https, the server also calls
 | `https://<domain>/push` | The push server: `/push/v1/info`, `/push/v1/subscriptions`, `/push/n/<token>`. Its [README](https://github.com/nogringo/nostr-push-server#using-it-from-an-app) describes them |
 | `wss://<domain>/scheduler` | The scheduler, and its NIP-11 document. Its [README](https://github.com/nogringo/scheduler-dvm#readme) describes the requests. The log shows its address, an `nprofile`, at the start |
 | `https://<domain>/upload`, `/<sha256>` | The file server |
+| `https://<domain>/icon.png` | The icon that the relay gives in its NIP-11 document |
 | `https://<domain>/healthz`, `/metrics`, `/admin` | For the operator |
 
 ## What the relay takes

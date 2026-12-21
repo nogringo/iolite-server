@@ -37,6 +37,7 @@ pub fn router(state: AppState) -> anyhow::Result<Router> {
     let state = Arc::new(state);
     let mut router = Router::new()
         .route("/", get(root).options(preflight))
+        .route("/icon.png", get(icon))
         .route("/healthz", get(health))
         .route("/metrics", get(metrics))
         .with_state(state.clone());
@@ -115,6 +116,15 @@ async fn root(
         return (CORS, json, relay.information().to_string()).into_response();
     }
     Html(page(&state.config)).into_response()
+}
+
+async fn icon() -> Response {
+    let headers = [
+        (header::CONTENT_TYPE, "image/png"),
+        (header::CACHE_CONTROL, "public, max-age=86400"),
+        (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+    ];
+    (headers, include_bytes!("relay/icon.png")).into_response()
 }
 
 fn is_upgrade(headers: &HeaderMap) -> bool {

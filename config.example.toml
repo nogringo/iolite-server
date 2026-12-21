@@ -1,9 +1,9 @@
 # Copy to config.toml. Only domain and contact have no default, the rest shows it.
 # These variables override the file: IOLITE_SERVER_DOMAIN, IOLITE_SERVER_CONTACT, IOLITE_SERVER_DATA_DIR,
 # IOLITE_SERVER_LISTEN, IOLITE_SERVER_TRUST_PROXY_HEADERS, IOLITE_SERVER_HTTPS, IOLITE_SERVER_METRICS_TOKEN,
-# IOLITE_SERVER_ADMINS (comma separated), IOLITE_SERVER_PUBLISH_PROXY, IOLITE_SERVER_FILES_MAX_STORAGE,
-# and IOLITE_SERVER_RELAY, IOLITE_SERVER_PUSH, IOLITE_SERVER_SCHEDULER and IOLITE_SERVER_FILES, which turn a
-# service on or off.
+# IOLITE_SERVER_ADMINS (comma separated), IOLITE_SERVER_OPERATOR, IOLITE_SERVER_PUBLISH_PROXY,
+# IOLITE_SERVER_FILES_MAX_STORAGE, and IOLITE_SERVER_RELAY, IOLITE_SERVER_PUSH, IOLITE_SERVER_SCHEDULER and
+# IOLITE_SERVER_FILES, which turn a service on or off.
 
 # Where the world finds the server. Changing it later cuts every user off.
 domain = "iolite.example.com"
@@ -22,6 +22,10 @@ https = true
 
 # Who may open the web admin, at /admin, with a Nostr extension in their browser. Without any, it is not served.
 # admins = ["npub1..."]
+
+# Who runs the server. Everyone sees it: the relay gives it in its NIP-11 document, and apps such as iolite
+# show it to who chooses a relay. Without it, the relay names nobody.
+# operator = "npub1..."
 
 [relay]
 enabled = true
