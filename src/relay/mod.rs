@@ -1,4 +1,5 @@
 //! The inbox relay: it takes gift wraps for those who chose it, and shows each to its recipient only.
+//! It also keeps the data of apps, and shows it to its author only.
 
 mod purge;
 mod push;
@@ -32,6 +33,9 @@ use crate::metrics::{Metrics, Stored};
 /// Where its events are, in the data folder.
 pub const DIR: &str = "relay";
 
+/// How large the file of its events can grow: what the configuration allows, and room to delete.
+const MAP_SIZE: usize = 64 << 30;
+
 /// The largest NIP-44 ciphertext makes a wrap of 88 KB.
 pub const MAX_EVENT_SIZE: usize = 96 * 1024;
 const MAX_MESSAGE_SIZE: usize = 128 * 1024;
@@ -40,6 +44,8 @@ const MAX_MESSAGE_SIZE: usize = 128 * 1024;
 pub const INBOX: Kind = Kind::InboxRelays;
 /// NIP-9a.
 pub const PUSH_SUBSCRIPTION: Kind = Kind::Custom(30390);
+/// NIP-78: what an app keeps for its user, for good and by name.
+pub const APP_DATA: [Kind; 2] = [Kind::Custom(78), Kind::ApplicationSpecificData];
 
 /// A push server that others run, and that fails.
 pub struct FailingHost {
@@ -64,6 +70,7 @@ pub async fn open_events(data_dir: &Path) -> anyhow::Result<Arc<dyn NostrDatabas
     std::fs::create_dir_all(&path).with_context(|| format!("cannot create {}", path.display()))?;
     // NIP-59 gives a wrap to its recipient, and NIP-62 has a date: the store knows neither
     let events = NostrLmdb::builder(path)
+        .map_size(MAP_SIZE)
         .process_nip09(false)
         .process_nip62(false)
         .build()
@@ -99,7 +106,9 @@ impl InboxRelay {
             events: AddressLimiter::new(config.relay.event_rate()),
             sent: Quota::new(config.relay.bytes_per_address.0),
             received: Quota::new(config.relay.bytes_per_recipient.0),
+            data_sent: Quota::new(config.relay.data_bytes_per_address.0),
             max_storage: config.relay.max_storage.0,
+            max_data_storage: config.relay.max_data_storage.0,
             retention: config.relay.retention(),
             subscriptions_per_pubkey: config.relay.subscriptions_per_pubkey,
             metrics,
@@ -171,12 +180,23 @@ impl InboxRelay {
         Ok(deleted)
     }
 
-    /// The messages. The other events take next to nothing.
+    /// The messages.
     pub fn stored(&self) -> Stored {
+        let held = self.store.messages.total();
         Stored {
-            count: self.store.stored_count(),
-            bytes: self.store.stored_bytes(),
+            count: held.count,
+            bytes: held.bytes,
             max_bytes: self.rules.max_storage,
+        }
+    }
+
+    /// The data of apps, with its deletions. What is neither that nor a message takes next to nothing.
+    pub fn stored_data(&self) -> Stored {
+        let held = self.store.data.total();
+        Stored {
+            count: held.count,
+            bytes: held.bytes,
+            max_bytes: self.rules.max_data_storage,
         }
     }
 
@@ -209,12 +229,12 @@ impl InboxRelay {
             "name": self.name,
             // apps cut a longer one
             "description": format!(
-                "Keeps private messages for {days} days and shows each one to its recipient only.",
+                "Keeps private messages for {days} days, and app data. Shows each to its owner only.",
             ),
             "icon": self.icon,
             "software": env!("CARGO_PKG_REPOSITORY"),
             "version": env!("CARGO_PKG_VERSION"),
-            "supported_nips": [1, 9, 11, 17, 40, 42, 45, 59, 62, 70, 77, "9a"],
+            "supported_nips": [1, 9, 11, 17, 40, 42, 45, 59, 62, 70, 77, 78, "9a"],
             "limitation": {
                 "max_message_length": MAX_MESSAGE_SIZE,
                 "max_content_length": MAX_EVENT_SIZE,

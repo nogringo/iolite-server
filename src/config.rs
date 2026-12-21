@@ -93,14 +93,18 @@ pub struct Relay {
     pub name: String,
     /// How long a message is kept after its date. Its date may be two days early.
     pub retention_days: u32,
-    /// All messages together, in pages of the disk. The store stops at 32 GB, and needs room to delete.
+    /// All messages together, in pages of the disk.
     pub max_storage: Bytes,
+    /// The same for the data of apps, which stays until its author deletes it.
+    pub max_data_storage: Bytes,
     /// Per address, or IPv6 /64 network.
     pub events_burst: u32,
     pub events_per_second: u32,
     /// In a day, as the next one.
     pub bytes_per_address: Bytes,
     pub bytes_per_recipient: Bytes,
+    /// The data of apps, per address too.
+    pub data_bytes_per_address: Bytes,
     pub subscriptions_per_pubkey: usize,
     /// Also takes callbacks in `http` and on private addresses.
     pub allow_private_callbacks: bool,
@@ -113,10 +117,12 @@ impl Default for Relay {
             name: "iolite".into(),
             retention_days: 30,
             max_storage: Bytes::giga(24),
+            max_data_storage: Bytes::giga(20),
             events_burst: 300,
             events_per_second: 10,
             bytes_per_address: Bytes::mega(500),
             bytes_per_recipient: Bytes::mega(200),
+            data_bytes_per_address: Bytes::mega(100),
             subscriptions_per_pubkey: 20,
             allow_private_callbacks: false,
         }
@@ -302,8 +308,8 @@ impl Config {
             "a limit of the relay is too low"
         );
         ensure!(
-            relay.max_storage.0 <= 28_000_000_000,
-            "the relay cannot hold more than 28 GB"
+            (relay.max_storage.0).saturating_add(relay.max_data_storage.0) <= 56_000_000_000,
+            "the relay cannot hold more than 56 GB, messages and data together"
         );
         ensure!(
             self.files.retention_days > 0 && self.files.max_storage.0 >= self.files.max_file.0,
@@ -428,7 +434,8 @@ mod tests {
         assert!(refuses(|c| c.contact = "me@example.com".into()));
         assert!(refuses(|c| c.metrics_token = Some("short".into())));
         assert!(refuses(|c| c.relay.events_per_second = 0));
-        assert!(refuses(|c| c.relay.max_storage = Bytes::giga(32)));
+        assert!(refuses(|c| c.relay.max_storage = Bytes::giga(37)));
+        assert!(refuses(|c| c.relay.max_data_storage = Bytes::giga(33)));
         assert!(refuses(|c| c.files.max_storage = Bytes::mega(1)));
         assert!(refuses(|c| c.admins = vec!["me".into()]));
         assert!(refuses(|c| c.admins = vec!["ab".repeat(31)]));

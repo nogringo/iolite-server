@@ -87,7 +87,10 @@ function problemsOf({ problems, relay, push, files }) {
       found.push(`${what} use ${size(bytes)} of ${size(max)}. Past it, the server refuses new ones.`);
     }
   };
-  if (relay) full('Messages', relay.messages);
+  if (relay) {
+    full('Messages', relay.messages);
+    full('Data of apps', relay.data);
+  }
   if (files) full('Files', files.files);
   for (const { host, failures, status } of push?.failing ?? []) {
     if (failures >= MANY_FAILURES) {
@@ -134,7 +137,7 @@ function servicesOf({ relay, push, scheduler, files }) {
   const next = waiting ? `, the next one on ${date(scheduler.next_due)}` : '';
   const failed = scheduler?.failed_today ? ` ${count(scheduler.failed_today, 'message', 'messages')} could not be sent in the last 24 hours.` : '';
   return [
-    service('Inbox relay', relay?.url ?? null, relay && `${count(relay.inboxes, 'person has', 'people have')} an inbox here, with ${count(relay.messages.count, 'message', 'messages')} kept for ${relay.retention_days} days at most. ${relay.push_subscriptions ? count(relay.push_subscriptions, 'device gets', 'devices get') : 'No device gets'} notifications.`, relay?.messages),
+    service('Inbox relay', relay?.url ?? null, relay && `${count(relay.inboxes, 'person has', 'people have')} an inbox here, with ${count(relay.messages.count, 'message', 'messages')} kept for ${relay.retention_days} days at most. The data that apps keep here takes ${size(relay.data.bytes)} of ${size(relay.data.max_bytes)}. ${relay.push_subscriptions ? count(relay.push_subscriptions, 'device gets', 'devices get') : 'No device gets'} notifications.`, relay?.messages),
     service('Files', files?.url ?? null, files && `${count(files.files.count, 'file', 'files')}, kept for ${files.retention_days} days.`, files?.files),
     service('Scheduler', scheduler?.address ?? null, `${count(waiting, 'message', 'messages')} to send later${next}.${failed}`),
     service('Push server', push?.url ?? null, push && (push.pending ? `${count(push.pending, 'notification', 'notifications')} on the way.` : 'No notification is waiting.')),

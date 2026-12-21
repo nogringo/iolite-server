@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use nostr_push_server::metrics::Counter;
 
-/// What a service holds: messages, or files.
+/// What a service holds: messages, the data of apps, or files.
 pub struct Stored {
     pub count: u64,
     pub bytes: u64,
@@ -23,7 +23,7 @@ pub struct Metrics {
 }
 
 impl Metrics {
-    pub fn render_relay(&self, stored: &Stored) -> String {
+    pub fn render_relay(&self, messages: &Stored, data: &Stored) -> String {
         let counters = [
             ("accepted_total", "Events the relay took.", &self.accepted),
             ("refused_total", "Events the relay refused.", &self.refused),
@@ -48,7 +48,9 @@ impl Metrics {
                 &self.callbacks_skipped,
             ),
         ];
-        render("inbox_relay", &counters, stored)
+        let mut text = render("inbox_relay", &counters, messages);
+        add_stored(&mut text, "inbox_relay_data", data);
+        text
     }
 
     pub fn render_files(&self, stored: &Stored) -> String {
@@ -60,19 +62,29 @@ impl Metrics {
     }
 }
 
+fn add(text: &mut String, name: &str, kind: &str, help: &str, value: u64) {
+    let _ = writeln!(text, "# HELP {name} {help}");
+    let _ = writeln!(text, "# TYPE {name} {kind}");
+    let _ = writeln!(text, "{name} {value}");
+}
+
+fn add_stored(text: &mut String, name: &str, stored: &Stored) {
+    let help = "The size past which it refuses more.";
+    for (suffix, help, value) in [
+        ("stored", "What it holds.", stored.count),
+        ("stored_bytes", "Its size.", stored.bytes),
+        ("stored_bytes_max", help, stored.max_bytes),
+    ] {
+        add(text, &format!("{name}_{suffix}"), "gauge", help, value);
+    }
+}
+
 fn render(service: &str, counters: &[(&str, &str, &Counter)], stored: &Stored) -> String {
     let mut text = String::new();
-    let mut add = |name: &str, kind: &str, help: &str, value: u64| {
-        let _ = writeln!(text, "# HELP {service}_{name} {help}");
-        let _ = writeln!(text, "# TYPE {service}_{name} {kind}");
-        let _ = writeln!(text, "{service}_{name} {value}");
-    };
     for (name, help, counter) in counters {
-        add(name, "counter", help, counter.get());
+        let name = format!("{service}_{name}");
+        add(&mut text, &name, "counter", help, counter.get());
     }
-    add("stored", "gauge", "What it holds.", stored.count);
-    add("stored_bytes", "gauge", "Its size.", stored.bytes);
-    let help = "The size past which it refuses more.";
-    add("stored_bytes_max", "gauge", help, stored.max_bytes);
+    add_stored(&mut text, service, stored);
     text
 }

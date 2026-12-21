@@ -1,6 +1,6 @@
 # iolite-server
 
-The server for [iolite](https://github.com/nogringo/iolite), a private messenger on Nostr: an inbox relay, a push server, a scheduler and a file server, in one program behind one domain. It carries messages and files from one device to another and forgets them after four weeks.
+The server for [iolite](https://github.com/nogringo/iolite), a private messenger on Nostr: an inbox relay, a push server, a scheduler and a file server, in one program behind one domain. It carries messages and files from one device to another and forgets them after four weeks. Its relay also keeps the data that apps store for their users, until they delete it.
 
 Nothing in it is specific to iolite. Any Nostr app that sends private messages (NIP-17) can write to its users, and any app can use its push server, its scheduler and its file server. Each of the four can be turned off.
 
@@ -9,7 +9,8 @@ Nothing in it is specific to iolite. Any Nostr app that sends private messages (
 - **No accounts.** Someone has an inbox here as soon as their list of message relays (kind 10050) names this relay, and loses it when the list no longer does.
 - **Each message is shown to its recipient only.** They have to prove who they are (NIP-42). Queries, live subscriptions, counts and negentropy all follow this rule.
 - **The recipient deletes for good.** A message they deleted cannot come back, its sender cannot delete it, and is not told that it is gone.
-- **Nothing stays.** Messages go 30 days after their date, or earlier when they carry an expiration.
+- **Messages do not stay.** They go 30 days after their date, or earlier when they carry an expiration.
+- **Keeps the data of apps.** What an app stores for its user (NIP-78), such as the encrypted history that iolite gives to a new device, stays until its author deletes it. Nobody else can read it.
 - **Wakes phones without Google.** The relay follows [NIP-9a](https://github.com/nostr-protocol/nips/pull/2194), and [nostr-push-server](https://github.com/nogringo/nostr-push-server) turns its calls into Web Push, for [UnifiedPush](https://unifiedpush.org) and browsers. Inside this server, a message goes from one to the other without leaving the program.
 - **Sends messages later.** [scheduler-dvm](https://github.com/nogringo/scheduler-dvm) holds a signed message until its time, then publishes it. One for someone who has an inbox here never leaves the program.
 - **Keeps encrypted files, and nothing else.** A file is open to who has its link, or to its recipients alone. It goes 28 days after its upload, or when they delete it.
@@ -53,7 +54,8 @@ The relay is then at `ws://127.0.0.1:8080`. Without https, the server also calls
 | --- | --- | --- |
 | 10050, list of message relays | It names this relay, or replaces one that did | Everyone |
 | 1059, gift wrap | It has one recipient, who has an inbox here, and a date of less than 30 days ago | Its recipient |
-| 5, deletion | Its author has an inbox or messages here | Its author |
+| 78 and 30078, data of an app | None: its author needs no inbox here, and it may have any date in the past | Its author |
+| 5, deletion | Its author has an inbox, messages or data here, or it names data in a `k` or an `a` tag | Its author |
 | 30390, push subscription | Its author has an inbox here, and its callback answers a challenge | Its author |
 | 62, request to vanish | It names this relay, or all of them | Its author |
 
@@ -61,9 +63,11 @@ It refuses everything else, and says why. Senders never have to authenticate: th
 
 Ask for your messages with `{"kinds": [1059]}`, and for the other kinds in filters of their own. A filter that mixes kinds with different readers is refused.
 
+Data stays until its author deletes it, replaces it (kind 30078), or until it expires. Its deletions stay too, so that it does not come back from a device that did not hear of them. Such a device gets `duplicate:` when it sends the data again, as does one that sends an older version of a kind 30078.
+
 A request to vanish deletes what was there until its date. Who made it can come back later with a new list. A message dated before the request is then refused, and its sender is told.
 
-Past a number of bytes a day, the relay answers `rate-limited:` to an address that sends too much, or for a recipient who receives too much. When it is full, it answers `error:` until older messages go. Senders can try again later in each case.
+Past a number of bytes a day, the relay answers `rate-limited:` to an address that sends too much, or for a recipient who receives too much. When it is full, it answers `error:` until older messages go. Messages and data have each their limits, so that one never takes the room of the other. Senders can try again later in each case.
 
 ## What the file server takes
 
@@ -87,6 +91,7 @@ It speaks [Blossom](https://github.com/hzrd149/blossom): `PUT` and `HEAD /upload
 ## Privacy
 
 - **The relay learns** who receives messages, when, and their size. While someone is connected, it also sees the address they come from. It does not learn who wrote a message, nor what it says.
+- **The relay learns** which key signs the data of an app, how much there is and when it changes. It does not check that this data is encrypted: that is up to the app. When a key signs nothing but data, as in iolite, only the address it comes from ties it to the person who gets the messages.
 - **The push server learns** the endpoint of a device and the messages it carries to it, and so the identity they are for. It writes none of it to disk.
 - **The scheduler learns** who a message to send later is for and when it goes out. iolite signs each request with a key made for it, so the scheduler does not learn who wrote it.
 - **The file server learns** the size of a file, and who it is for unless it goes by link. It does not learn what it is.

@@ -32,7 +32,10 @@ async fn a_message_needs_a_recipient_with_an_inbox() {
     client.accepts(&wrap_for(me)).await;
     let note = sign_content(&keys, Kind::TextNote, now(), [], "hello");
     client
-        .refuses(&note, "blocked: this relay only takes private messages")
+        .refuses(
+            &note,
+            "blocked: this relay only takes private messages and the data of apps",
+        )
         .await;
 }
 

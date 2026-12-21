@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
@@ -11,9 +12,9 @@ use nostr_database::error::Error;
 use nostr_push_server::limits::{AddressLimiter, network_of};
 use nostr_sdk::local_relay::{WritePolicy, WritePolicyResult};
 
-use super::PUSH_SUBSCRIPTION;
 use super::push::Verifier;
-use super::store::{InboxStore, all_of, size_on_disk};
+use super::store::{InboxStore, all_of, names_data, size_on_disk};
+use super::{APP_DATA, PUSH_SUBSCRIPTION};
 use crate::blocks::Blocks;
 use crate::limits::Quota;
 use crate::metrics::Metrics;
@@ -21,7 +22,8 @@ use crate::metrics::Metrics;
 /// How far ahead of the server the clock of a client may be.
 const MAX_AHEAD: Duration = Duration::from_secs(15 * 60);
 
-/// What the relay takes. Everyone may send, for the recipients who have an inbox here.
+/// What the relay takes. Everyone may send, for the recipients who have an inbox here, and keep the data of
+/// their apps.
 pub struct WriteRules {
     pub store: Arc<InboxStore>,
     pub verifier: Verifier,
@@ -29,7 +31,9 @@ pub struct WriteRules {
     pub events: AddressLimiter,
     pub sent: Quota<IpAddr>,
     pub received: Quota<PublicKey>,
+    pub data_sent: Quota<IpAddr>,
     pub max_storage: u64,
+    pub max_data_storage: u64,
     pub retention: Duration,
     pub subscriptions_per_pubkey: usize,
     pub metrics: Arc<Metrics>,
@@ -94,10 +98,13 @@ impl WriteRules {
         match event.kind {
             Kind::GiftWrap => self.check_wrap(event, now, from, reader).await,
             Kind::InboxRelays => self.check_inbox(event).await,
-            Kind::EventDeletion => self.check_deletion(event).await,
+            Kind::EventDeletion => self.check_deletion(event, from).await,
             Kind::RequestToVanish => self.check_vanish(event).await,
             kind if kind == PUSH_SUBSCRIPTION => self.check_subscription(event, from).await,
-            _ => Err(blocked("this relay only takes private messages")),
+            kind if APP_DATA.contains(&kind) => self.check_data(event, from).await,
+            _ => Err(blocked(
+                "this relay only takes private messages and the data of apps",
+            )),
         }
     }
 
@@ -147,7 +154,7 @@ impl WriteRules {
         from: Option<IpAddr>,
     ) -> Result<(), Refusal> {
         let (size, now) = (size_on_disk(wrap), Instant::now());
-        if self.store.stored_bytes() + size > self.max_storage {
+        if self.store.messages.total().bytes + size > self.max_storage {
             return Err(Refusal::Full);
         }
         let network = from.map(network_of);
@@ -161,6 +168,39 @@ impl WriteRules {
             return Err(SLOW_DOWN);
         }
         Ok(())
+    }
+
+    /// Its author has no inbox here, and nothing tells whose it is: iolite signs it with a key of its own.
+    async fn check_data(&self, data: &Event, from: Option<IpAddr>) -> Result<(), Refusal> {
+        if self.blocks.has_pubkey(&data.pubkey) {
+            return Err(blocked("not welcome here"));
+        }
+        // Another device of its author did not hear of it yet, and has nothing to do about it.
+        if self.store.is_deleted(data).await? {
+            return Err(Refusal::Duplicate("it was deleted"));
+        }
+        if data.kind.is_addressable()
+            && (self.current_version(data).await?).is_some_and(|current| replaces(&current, data))
+        {
+            return Err(Refusal::Duplicate("a newer version is already here"));
+        }
+        self.check_data_room(data)?;
+        self.take_data_quota(data, from)
+    }
+
+    fn check_data_room(&self, data: &Event) -> Result<(), Refusal> {
+        match self.store.data.total().bytes + size_on_disk(data) > self.max_data_storage {
+            true => Err(Refusal::Full),
+            false => Ok(()),
+        }
+    }
+
+    fn take_data_quota(&self, data: &Event, from: Option<IpAddr>) -> Result<(), Refusal> {
+        let (network, size) = (from.map(network_of), size_on_disk(data));
+        match network.is_none_or(|network| self.data_sent.take(network, size, Instant::now())) {
+            true => Ok(()),
+            false => Err(SLOW_DOWN),
+        }
     }
 
     async fn check_inbox(&self, list: &Event) -> Result<(), Refusal> {
@@ -212,35 +252,46 @@ impl WriteRules {
         if self.store.is_deleted(event).await? {
             return Err(blocked("it was deleted"));
         }
-        let mut versions = Filter::new().kind(event.kind).author(event.pubkey);
-        if event.kind.is_addressable() {
-            versions = versions.identifier(event.tags.identifier().unwrap_or_default());
-        }
-        let current = self.store.latest(versions).await?;
-        let is_replaced = |current: &Event| {
-            (current.created_at, std::cmp::Reverse(current.id))
-                > (event.created_at, std::cmp::Reverse(event.id))
-        };
-        if current.as_ref().is_some_and(is_replaced) {
+        let current = self.current_version(event).await?;
+        if (current.as_ref()).is_some_and(|current| replaces(current, event)) {
             return Err(blocked("a newer version is already here"));
         }
         Ok(current)
     }
 
-    async fn check_deletion(&self, deletion: &Event) -> Result<(), Refusal> {
+    async fn current_version(&self, event: &Event) -> Result<Option<Event>, Refusal> {
+        let mut versions = Filter::new().kind(event.kind).author(event.pubkey);
+        if event.kind.is_addressable() {
+            versions = versions.identifier(event.tags.identifier().unwrap_or_default());
+        }
+        Ok(self.store.latest(versions).await?)
+    }
+
+    async fn check_deletion(&self, deletion: &Event, from: Option<IpAddr>) -> Result<(), Refusal> {
         let names_some = deletion.tags.event_ids().next().is_some()
             || deletion.tags.coordinates().next().is_some();
         if !names_some {
             return Err(invalid("the deletion names nothing"));
         }
-        let wraps = Filter::new().kind(Kind::GiftWrap).pubkey(deletion.pubkey);
-        if !self.store.has_inbox(deletion.pubkey).await? && !self.store.has(wraps).await? {
-            return Err(blocked("you have no inbox here"));
+        let author = deletion.pubkey;
+        let wraps = Filter::new().kind(Kind::GiftWrap).pubkey(author);
+        let data = Filter::new().kinds(APP_DATA).author(author);
+        let has_data = self.store.has(data).await?;
+        if !has_data && !self.store.has_inbox(author).await? && !self.store.has(wraps).await? {
+            // It may come before the data it names, and keeps it away.
+            if !names_data(deletion) || self.blocks.has_pubkey(&author) {
+                return Err(blocked("you have no inbox here"));
+            }
+            self.check_data_room(deletion)?;
         }
         if self.store.is_deleted(deletion).await? {
             return Err(ALREADY_HERE);
         }
-        Ok(())
+        // It stays as the data does. A full relay takes it all the same: it makes room.
+        match has_data || names_data(deletion) {
+            true => self.take_data_quota(deletion, from),
+            false => Ok(()),
+        }
     }
 
     async fn check_vanish(&self, request: &Event) -> Result<(), Refusal> {
@@ -257,6 +308,11 @@ impl WriteRules {
         }
         Ok(())
     }
+}
+
+/// Whether `current` takes the place of `other`, another version of the same event.
+fn replaces(current: &Event, other: &Event) -> bool {
+    (current.created_at, Reverse(current.id)) > (other.created_at, Reverse(other.id))
 }
 
 impl WriteRules {
@@ -280,7 +336,11 @@ impl WriteRules {
             Refusal::RateLimited(reason) => (MachineReadablePrefix::RateLimited, reason),
             Refusal::Duplicate(reason) => (MachineReadablePrefix::Duplicate, reason.into()),
             Refusal::Full => {
-                tracing::error!("the relay is full, and refuses messages");
+                let what = match event.kind {
+                    Kind::GiftWrap => "messages",
+                    _ => "the data of apps",
+                };
+                tracing::error!("the relay is full, and refuses {what}");
                 let reason = "this relay is full, try again later";
                 (MachineReadablePrefix::Error, reason.into())
             }

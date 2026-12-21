@@ -1,6 +1,7 @@
 //! What is worth keeping: the keys, who has an inbox, their push subscriptions, who asked to be forgotten,
 //! the messages to send later, and who is shut out.
-//! Never the messages nor the files that are here: a backup would keep them past their time.
+//! Never the messages nor the files that are here: a backup would keep them past their time. Nor the data of
+//! apps, which is too large for one text, and would keep what its author deletes.
 
 use std::path::Path;
 

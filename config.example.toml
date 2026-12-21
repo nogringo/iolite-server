@@ -32,15 +32,20 @@ enabled = true
 name = "iolite"
 # How long a message is kept after its date, which may be up to two days before it was sent.
 retention_days = 30
-# All messages together, 28 GB at most. Beyond it, new ones are refused until older ones go.
-# Keep 32 GB free on the disk: the file of the store can grow to that.
+# All messages together. Beyond it, new ones are refused until older ones go.
 max_storage = "24 GB"
+# The data that apps keep for their users (kinds 78 and 30078), all together. It stays until its author deletes
+# it: beyond the limit, new data is refused. With the messages, 56 GB at most.
+# Keep a third more than both limits free on the disk: the file of the store holds the two, and room to delete.
+max_data_storage = "20 GB"
 # An address, or an IPv6 /64 network, sends this many events at once, then so many per second.
 events_burst = 300
 events_per_second = 10
 # What it sends in a day, and what one person receives in a day.
 bytes_per_address = "500 MB"
 bytes_per_recipient = "200 MB"
+# The data of apps that an address, or an IPv6 /64 network, sends in a day.
+data_bytes_per_address = "100 MB"
 # One per device.
 subscriptions_per_pubkey = 20
 # Also calls other push servers in http and on private addresses.

@@ -262,7 +262,9 @@ async fn metrics(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Resp
     }
     let mut text = String::new();
     if let Some(relay) = &state.relay {
-        text += &state.metrics.render_relay(&relay.stored());
+        text += &state
+            .metrics
+            .render_relay(&relay.stored(), &relay.stored_data());
     }
     if let Some(push) = &state.push {
         text += &push.metrics();

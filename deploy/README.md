@@ -85,6 +85,8 @@ The scheduler does not announce itself: only who has its address can use it. `an
 
 `backup` writes the keys, the registrations, the push subscriptions, the requests to vanish, the messages to send later and the list of who is blocked to a single file. It can run while the server does. It leaves the messages that arrived and the files out on purpose: a backup would keep them past their time.
 
+The data that apps keep on the relay (kinds 78 and 30078) is not in it either. To keep it, stop the server and copy the `relay/` folder, which also has the messages: delete each copy once you have a newer one. Without that, a server that is restored starts with no data, and only the other relays of each user still have theirs.
+
 Do not run two servers on the same backup: both would send the messages to send later.
 
 ```sh
@@ -112,8 +114,8 @@ Keep the backup private. With the keys and a callback, one can read where a devi
 - `GET /healthz` answers 200 while the server works, and 503 when a service does not, with a line that says which one.
 - `GET /metrics` serves Prometheus metrics once `metrics_token` (or `IOLITE_SERVER_METRICS_TOKEN`) is set. Give Prometheus the token with `authorization: { credentials: <token> }`. The counts are for the whole server, never for a user.
 - The log names a push server or a push service that fails, by its host and the status only.
-- Both stores have a limit, after which they refuse what is new: `inbox_relay_stored_bytes` and `file_server_stored_bytes` tell how close they are, next to `inbox_relay_stored_bytes_max` and `file_server_stored_bytes_max`. The admin warns from 80%.
+- Both stores have a limit, after which they refuse what is new: `inbox_relay_stored_bytes` for the messages, `inbox_relay_data_stored_bytes` for the data of apps and `file_server_stored_bytes` tell how close they are, each next to the same name with `_max`. Data does not go by itself: when it nears its limit, raise `max_data_storage`. The admin warns from 80%.
 
 ## Disk
 
-Keep free on the disk what the limits of [config.example.toml](../config.example.toml) allow: 32 GB for the messages, since the store can be larger than the 24 GB it holds, and 50 GB for the files. Lower `max_storage` in `[relay]` and `[files]` for a smaller disk. The messages to send later have no limit in all, only one per address: watch the size of `scheduler/`.
+Keep free on the disk what the limits of [config.example.toml](../config.example.toml) allow: 60 GB for the relay, since its store can be larger than the 24 GB of messages and the 20 GB of data it holds, and 50 GB for the files. Lower `max_storage` in `[relay]` and `[files]`, and `max_data_storage` in `[relay]`, for a smaller disk. The messages to send later have no limit in all, only one per address: watch the size of `scheduler/`.

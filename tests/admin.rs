@@ -106,6 +106,7 @@ async fn shows_what_the_server_holds() {
     assert_eq!(overview["relay"]["inboxes"], 1);
     assert_eq!(overview["relay"]["messages"]["count"], 1);
     assert_eq!(overview["relay"]["messages"]["bytes"], 4096);
+    assert_eq!(overview["relay"]["data"]["count"], 0);
     assert_eq!(overview["files"]["files"]["count"], 0);
     assert_eq!(overview["push"]["pending"], 0);
     let alice = alice.public_key();

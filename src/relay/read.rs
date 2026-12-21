@@ -6,7 +6,7 @@ use std::pin::Pin;
 use nostr::prelude::*;
 use nostr_sdk::local_relay::{QueryPolicy, QueryPolicyResult};
 
-use super::{INBOX, PUSH_SUBSCRIPTION};
+use super::{APP_DATA, INBOX, PUSH_SUBSCRIPTION};
 
 /// Narrows each filter to what the reader may see. The relay applies the result to the events it has and to those to come.
 #[derive(Debug)]
@@ -21,7 +21,10 @@ impl ReadRules {
         let has = |kind: Kind| asked.contains(&kind);
 
         let wraps = asked.is_empty() || has(Kind::GiftWrap);
-        let own = has(Kind::EventDeletion) || has(Kind::RequestToVanish) || has(PUSH_SUBSCRIPTION);
+        let own = has(Kind::EventDeletion)
+            || has(Kind::RequestToVanish)
+            || has(PUSH_SUBSCRIPTION)
+            || APP_DATA.into_iter().any(has);
         if !wraps && !own {
             // Public lists, or kinds that are never here.
             return Ok(());
@@ -34,7 +37,7 @@ impl ReadRules {
         let Some(reader) = reader.copied() else {
             return Err((
                 MachineReadablePrefix::AuthRequired,
-                "authenticate to read your messages",
+                "authenticate to read what is yours",
             ));
         };
         if wraps {
@@ -51,7 +54,7 @@ impl ReadRules {
             let others = filter.authors.as_ref();
             if others.is_some_and(|others| others.iter().any(|other| *other != reader)) {
                 return Err(restricted(
-                    "you can only read your own deletions and subscriptions",
+                    "you can only read your own data, deletions and subscriptions",
                 ));
             }
             filter.authors = Some(BTreeSet::from([reader]));
@@ -136,6 +139,8 @@ mod tests {
             Kind::EventDeletion,
             Kind::RequestToVanish,
             PUSH_SUBSCRIPTION,
+            APP_DATA[0],
+            APP_DATA[1],
         ] {
             let events = Filter::new().kind(kind);
             assert_eq!(
@@ -156,7 +161,9 @@ mod tests {
         for mixed in [
             [Kind::GiftWrap, INBOX],
             [Kind::GiftWrap, Kind::EventDeletion],
+            [Kind::GiftWrap, APP_DATA[0]],
             [INBOX, PUSH_SUBSCRIPTION],
+            [INBOX, APP_DATA[1]],
         ] {
             let filter = Filter::new().kinds(mixed);
             assert_eq!(

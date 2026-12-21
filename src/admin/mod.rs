@@ -192,6 +192,7 @@ async fn overview(
                 "inboxes": relay.inboxes().await?,
                 "push_subscriptions": relay.push_subscriptions().await?,
                 "messages": stored(&relay.stored()),
+                "data": stored(&relay.stored_data()),
                 "retention_days": config.relay.retention_days,
                 "failing": failing.collect::<Vec<_>>(),
             }))

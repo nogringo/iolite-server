@@ -337,3 +337,27 @@ pub async fn eventually<F: Future<Output = bool>>(mut check: impl FnMut() -> F) 
     }
     panic!("it never happened");
 }
+
+/// What an app keeps for its user, once.
+pub fn record(keys: &Keys, at: u64) -> Event {
+    let content = Keys::generate().public_key().to_hex();
+    sign_content(keys, Kind::from(78), at, [], &content)
+}
+
+/// What an app keeps for its user under a name.
+pub fn state(keys: &Keys, name: &str, at: u64) -> Event {
+    let content = Keys::generate().public_key().to_hex();
+    let tags = [Tag::identifier(name)];
+    sign_content(keys, Kind::from(30078), at, tags, &content)
+}
+
+/// Names `event` by its id, or by its address when it has one, and its kind, as iolite does.
+pub fn data_deletion(keys: &Keys, event: &Event, at: u64) -> Event {
+    let target = match event.tags.identifier() {
+        Some(name) => ["a".into(), format!("30078:{}:{name}", event.pubkey)],
+        None => ["e".into(), event.id.to_hex()],
+    };
+    let kind = ["k".into(), event.kind.as_u16().to_string()];
+    let tags = [target, kind].map(|tag| Tag::parse(tag).unwrap());
+    sign(keys, Kind::EventDeletion, at, tags)
+}

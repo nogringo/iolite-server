@@ -10,8 +10,9 @@ use nostr::prelude::*;
 use nostr_database::error::Error;
 use nostr_database::{DatabaseEventStatus, Features, NostrDatabase, SaveEventStatus};
 
+use super::purge::{self, Tally};
 use super::push::Notifier;
-use super::{INBOX, PUSH_SUBSCRIPTION, purge};
+use super::{APP_DATA, INBOX, PUSH_SUBSCRIPTION};
 
 /// The events of the relay, with the deletions of NIP-59 and NIP-62 and the push of NIP-9a.
 pub struct InboxStore {
@@ -20,21 +21,74 @@ pub struct InboxStore {
     notifier: Arc<Notifier>,
     /// Wraps about to be saved, whose recipient sent them.
     own_wraps: Mutex<HashSet<EventId>>,
-    /// The messages at the last purge, and those that came since.
-    counted: Stored,
-    added: Stored,
+    pub messages: Held,
+    pub data: Held,
+}
+
+/// What the store has of something: at the last purge, and what came since.
+#[derive(Default)]
+pub struct Held {
+    counted: Counter,
+    added: Counter,
 }
 
 #[derive(Default)]
-struct Stored {
+struct Counter {
     count: AtomicU64,
     bytes: AtomicU64,
+}
+
+impl Counter {
+    fn get(&self) -> Tally {
+        Tally {
+            count: self.count.load(Relaxed),
+            bytes: self.bytes.load(Relaxed),
+        }
+    }
+}
+
+impl Held {
+    pub fn total(&self) -> Tally {
+        let (counted, added) = (self.counted.get(), self.added.get());
+        Tally {
+            count: counted.count + added.count,
+            bytes: counted.bytes + added.bytes,
+        }
+    }
+
+    fn add(&self, event: &Event) {
+        self.added.count.fetch_add(1, Relaxed);
+        self.added.bytes.fetch_add(size_on_disk(event), Relaxed);
+    }
+
+    /// `before` is what had been added when the count began.
+    fn recount(&self, left: Tally, before: Tally) {
+        self.counted.count.store(left.count, Relaxed);
+        self.counted.bytes.store(left.bytes, Relaxed);
+        self.added.count.fetch_sub(before.count, Relaxed);
+        self.added.bytes.fetch_sub(before.bytes, Relaxed);
+    }
 }
 
 /// At least what an event takes in the store, which gives whole pages to all but the smallest.
 pub fn size_on_disk(event: &Event) -> u64 {
     const PAGE: u64 = 4096;
     (event.as_json().len() as u64).next_multiple_of(PAGE)
+}
+
+/// What stays until its author deletes it: the data of an app, and the deletions that keep it away.
+pub fn is_data(event: &Event) -> bool {
+    APP_DATA.contains(&event.kind) || event.kind == Kind::EventDeletion && names_data(event)
+}
+
+/// Whether `deletion` says that it is about the data of an app, in a `k` or an `a` tag.
+pub fn names_data(deletion: &Event) -> bool {
+    let of_data = |tag: &Tag| {
+        let kind = tag.content().and_then(|kind| kind.parse::<u16>().ok());
+        tag.kind() == "k" && kind.is_some_and(|kind| APP_DATA.contains(&Kind::from(kind)))
+    };
+    deletion.tags.iter().any(of_data)
+        || (deletion.tags.coordinates()).any(|address| APP_DATA.contains(&address.kind))
 }
 
 /// Who may read and delete `event`: a wrap is its recipient's, not its signer's.
@@ -52,6 +106,8 @@ pub fn all_of(pubkey: PublicKey) -> [Filter; 2] {
         PUSH_SUBSCRIPTION,
         Kind::EventDeletion,
         Kind::RequestToVanish,
+        APP_DATA[0],
+        APP_DATA[1],
     ];
     [
         Filter::new().kinds(own).author(pubkey),
@@ -66,31 +122,18 @@ impl InboxStore {
             url,
             notifier,
             own_wraps: Mutex::default(),
-            counted: Stored::default(),
-            added: Stored::default(),
+            messages: Held::default(),
+            data: Held::default(),
         }
-    }
-
-    pub fn stored_bytes(&self) -> u64 {
-        self.counted.bytes.load(Relaxed) + self.added.bytes.load(Relaxed)
-    }
-
-    pub fn stored_count(&self) -> u64 {
-        self.counted.count.load(Relaxed) + self.added.count.load(Relaxed)
     }
 
     /// Deletes what is past its time, and counts what is left.
     pub async fn purge(&self, now: Timestamp, retention: Duration) -> anyhow::Result<usize> {
         // What comes in the meantime may be counted twice until the next purge, never missed.
-        let (count, bytes) = (
-            self.added.count.load(Relaxed),
-            self.added.bytes.load(Relaxed),
-        );
+        let (messages, data) = (self.messages.added.get(), self.data.added.get());
         let purged = purge::purge(&*self.events, now, retention).await?;
-        self.counted.count.store(purged.left, Relaxed);
-        self.counted.bytes.store(purged.bytes_left, Relaxed);
-        self.added.count.fetch_sub(count, Relaxed);
-        self.added.bytes.fetch_sub(bytes, Relaxed);
+        self.messages.recount(purged.messages, messages);
+        self.data.recount(purged.data, data);
         Ok(purged.deleted)
     }
 
@@ -178,7 +221,7 @@ impl InboxStore {
         }
         for coordinate in deletion.tags.coordinates() {
             if coordinate.public_key == deletion.pubkey
-                && [INBOX, PUSH_SUBSCRIPTION].contains(&coordinate.kind)
+                && [INBOX, PUSH_SUBSCRIPTION, APP_DATA[1]].contains(&coordinate.kind)
             {
                 let mut versions = Filter::new()
                     .kind(coordinate.kind)
@@ -229,9 +272,10 @@ impl NostrDatabase for InboxStore {
             }
             let status = self.events.save_event(event).await?;
             if status.is_success() && event.kind == Kind::GiftWrap {
-                self.added.count.fetch_add(1, Relaxed);
-                self.added.bytes.fetch_add(size_on_disk(event), Relaxed);
+                self.messages.add(event);
                 self.notifier.announce(event.clone(), is_own);
+            } else if status.is_success() && is_data(event) {
+                self.data.add(event);
             }
             Ok(status)
         })
