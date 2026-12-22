@@ -353,3 +353,23 @@ async fn a_service_that_is_off_is_not_there() {
     let answer = reqwest::get(server.http("/push/v1/info")).await.unwrap();
     assert_eq!(answer.status(), 404);
 }
+
+#[tokio::test]
+async fn a_missing_apple_key_stops_only_apple_devices() {
+    let server = TestServer::start_with(|config| {
+        config.push.apns = toml::from_str(
+            "team_id = \"ABCDE12345\"\nkey_id = \"KEY1234567\"\nkey_file = \"/nowhere/apns.p8\"\ntopics = [\"com.example.iolite\"]",
+        )
+        .ok();
+        assert!(config.check_apns_keys().is_err());
+    })
+    .await;
+    let info: Value = reqwest::get(server.http("/push/v1/info"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(info["vapid"].is_string());
+    assert_eq!(info["apns"], json!([]));
+}

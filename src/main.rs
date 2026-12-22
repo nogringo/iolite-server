@@ -48,6 +48,7 @@ async fn main() -> anyhow::Result<()> {
     match cli.command {
         Command::Run => run(config).await,
         Command::CheckConfig => {
+            config.check_apns_keys()?;
             println!("configuration ok for {}", config.http_url());
             Ok(())
         }

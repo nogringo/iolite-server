@@ -59,11 +59,15 @@ impl Server {
         let blocks = Arc::new(Blocks::load(&config.data_dir)?);
         let metrics = Arc::new(Metrics::default());
         let push = match config.push.enabled {
-            true => Some(PushServer::new(
-                config.push_settings(),
-                &keys.push,
-                timings.push,
-            )?),
+            true => {
+                let mut settings = config.push_settings();
+                // Apple devices keep their subscriptions: without the key, relays hear 202, not 404.
+                if let Err(error) = config.check_apns_keys() {
+                    tracing::error!("Apple devices get no notification: {error:#}");
+                    settings.apns = None;
+                }
+                Some(PushServer::new(settings, &keys.push, timings.push)?)
+            }
             false => None,
         };
         let relay = match config.relay.enabled {

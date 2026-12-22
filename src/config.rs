@@ -374,6 +374,15 @@ impl Config {
         format!("{}/icon.png", self.http_url())
     }
 
+    /// Reads the keys of `[push.apns]`, which `validate` does not open.
+    pub fn check_apns_keys(&self) -> anyhow::Result<()> {
+        if let Some(apns) = self.push.apns.as_ref().filter(|_| self.push.enabled) {
+            apns.key()?;
+            apns.sandbox_key()?;
+        }
+        Ok(())
+    }
+
     pub fn push_settings(&self) -> push::Settings {
         push::Settings {
             public_url: self.push_url(),

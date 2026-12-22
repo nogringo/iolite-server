@@ -77,6 +77,9 @@ per_push_service = 100
 # key_id = "KEY1234567"
 # The .p8 file Apple gives once. It is not in the backup: keep a copy of it.
 # key_file = "/data/apns.p8"
+# When the key above serves only production, the key of development builds.
+# sandbox_key_id = "KEY7654321"
+# sandbox_key_file = "/data/apns-sandbox.p8"
 # The bundle ids of the apps.
 # topics = ["com.example.iolite"]
 
