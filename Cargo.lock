@@ -1579,7 +1579,7 @@ dependencies = [
 
 [[package]]
 name = "iolite-server"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -1922,8 +1922,8 @@ dependencies = [
 
 [[package]]
 name = "nostr-push-server"
-version = "0.4.2"
-source = "git+https://github.com/nogringo/nostr-push-server?tag=v0.4.2#1d898058a5e19c0914ccb800d3d773e6303731e8"
+version = "0.5.0"
+source = "git+https://github.com/nogringo/nostr-push-server?tag=v0.5.0#a16ec0c4d81734bd6c7e2e41ab5e3bff92a8dc22"
 dependencies = [
  "aes-gcm",
  "anyhow",
