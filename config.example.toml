@@ -69,6 +69,17 @@ max_pending = 10000
 # Requests at once to one push service.
 per_push_service = 100
 
+# Apple devices. Apple delivers only what the holder of the key of an app sends, so this is for apps whose key you
+# hold, such as your own build of iolite. Make the key in your Apple developer account, under Keys, with Apple Push
+# Notifications service.
+# [push.apns]
+# team_id = "ABCDE12345"
+# key_id = "KEY1234567"
+# The .p8 file Apple gives once. It is not in the backup: keep a copy of it.
+# key_file = "/data/apns.p8"
+# The bundle ids of the apps.
+# topics = ["com.example.iolite"]
+
 [scheduler]
 enabled = true
 # Tells public relays about the scheduler, and takes the requests that come there. Anyone who has its address

@@ -149,6 +149,8 @@ pub struct Push {
     /// Also takes push services in `http` and on private addresses.
     pub allow_private_endpoints: bool,
     pub limits: push::Limits,
+    /// Apple devices, for the apps whose key the operator holds.
+    pub apns: Option<push::ApnsSettings>,
 }
 
 impl Default for Push {
@@ -157,6 +159,7 @@ impl Default for Push {
             enabled: true,
             allow_private_endpoints: false,
             limits: push::Limits::default(),
+            apns: None,
         }
     }
 }
@@ -379,6 +382,7 @@ impl Config {
             allow_private_endpoints: self.push.allow_private_endpoints || !self.https,
             metrics_token: None,
             limits: self.push.limits.clone(),
+            apns: self.push.apns.clone(),
         }
     }
 }
@@ -472,5 +476,20 @@ mod tests {
         config.https = false;
         config.domain = "127.0.0.1:8080".into();
         assert_eq!(config.relay_url().unwrap().as_str(), "ws://127.0.0.1:8080");
+    }
+
+    #[test]
+    fn apple_devices_need_the_key_of_the_app() {
+        let text = include_str!("../config.example.toml").replace(
+            "# [push.apns]\n# team_id = \"ABCDE12345\"\n# key_id = \"KEY1234567\"",
+            "[push.apns]\nteam_id = \"ABCDE12345\"\nkey_id = \"KEY1234567\"",
+        );
+        let text = text
+            .replace("# key_file = ", "key_file = ")
+            .replace("# topics = ", "topics = ");
+        let config: Config = toml::from_str(&text).unwrap();
+        config.validate().unwrap();
+        assert_eq!(config.push_settings().apns_topics(), ["com.example.iolite"]);
+        assert!(example().push_settings().apns.is_none());
     }
 }
