@@ -18,7 +18,7 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 use tokio::sync::Semaphore;
 
-use super::{FailingHost, PUSH_SUBSCRIPTION};
+use super::{CALL, FailingHost, PUSH_SUBSCRIPTION};
 use crate::metrics::Metrics;
 
 const MAX_CHALLENGES: usize = 100;
@@ -95,11 +95,13 @@ impl Subscription {
         }
         let wants_messages = |filter: &Filter| {
             let kinds = filter.kinds.as_ref();
-            kinds.is_none_or(|kinds| kinds.is_empty() || kinds.contains(&Kind::GiftWrap))
+            kinds.is_none_or(|kinds| {
+                kinds.is_empty() || kinds.contains(&Kind::GiftWrap) || kinds.contains(&CALL)
+            })
         };
         ensure!(
             filters.iter().any(wants_messages),
-            "this relay only pushes kind 1059, and no filter asks for it"
+            "this relay only pushes kinds 1059 and 21059, and no filter asks for them"
         );
         let [callback] = callbacks[..] else {
             bail!("a subscription has one callback");

@@ -582,3 +582,70 @@ async fn refuses_messages_before_the_store_is_full() {
     let server = TestServer::start_in(data, |_| {}).await;
     eventually(async || server.relay.stored().count == 2).await;
 }
+
+#[tokio::test]
+async fn a_call_stays_for_who_wakes_up_and_never_on_the_disk() {
+    let server = TestServer::start().await;
+    let (keys, mut caller) = server.member().await;
+    let me = keys.public_key().to_hex();
+    let call = call_for(keys.public_key(), now());
+    let message = wrap_for(keys.public_key());
+    caller.accepts(&message).await;
+    caller.accepts(&call).await;
+    let (accepted, answer) = caller.publish(&call).await;
+    assert!(accepted && answer.starts_with("duplicate:"), "{answer}");
+
+    let ask = json!({ "kinds": [21059], "#p": [me] });
+    let anonymous = caller.query(ask.clone()).await.unwrap_err();
+    assert!(anonymous.starts_with("auth-required:"), "{anonymous}");
+    let mut outsider = Client::connect_as(&server, &Keys::generate()).await;
+    let refused = outsider.query(ask.clone()).await.unwrap_err();
+    assert!(refused.starts_with("restricted:"), "{refused}");
+    let by_id = json!({ "kinds": [21059], "ids": [call.id] });
+    assert_eq!(outsider.query(by_id.clone()).await, Ok(vec![]));
+
+    let mut phone = Client::connect_as(&server, &keys).await;
+    assert_eq!(phone.query(ask.clone()).await, Ok(vec![call.id]));
+    assert_eq!(phone.query(by_id).await, Ok(vec![call.id]));
+    let messages = phone.query(json!({ "kinds": [1059] })).await;
+    assert_eq!(messages, Ok(vec![message.id]));
+    let mut both = phone
+        .query(json!({ "kinds": [1059, 21059] }))
+        .await
+        .unwrap();
+    both.sort();
+    let mut all = vec![call.id, message.id];
+    all.sort();
+    assert_eq!(both, all);
+
+    let data = server.stop().await;
+    let server = TestServer::start_in(data, |_| {}).await;
+    let mut phone = Client::connect_as(&server, &keys).await;
+    assert_eq!(phone.query(ask).await, Ok(vec![]));
+}
+
+#[tokio::test]
+async fn a_call_reaches_who_listens() {
+    let server = TestServer::start().await;
+    let (keys, mut caller) = server.member().await;
+    let mut phone = Client::connect_as(&server, &keys).await;
+    phone
+        .send(json!(["REQ", "calls", { "kinds": [21059] }]))
+        .await;
+    assert_eq!(phone.next().await, json!(["EOSE", "calls"]));
+    let call = call_for(keys.public_key(), now());
+    caller.accepts(&call).await;
+    assert_eq!(phone.next().await[2]["id"], json!(call.id));
+}
+
+#[tokio::test]
+async fn a_call_is_for_now_and_for_someone_here() {
+    let server = TestServer::start().await;
+    let (keys, mut caller) = server.member().await;
+    let old = call_for(keys.public_key(), now() - 61);
+    caller.refuses(&old, "invalid: too old for a call").await;
+    let elsewhere = call_for(Keys::generate().public_key(), now());
+    caller
+        .refuses(&elsewhere, "blocked: the recipient has no inbox here")
+        .await;
+}

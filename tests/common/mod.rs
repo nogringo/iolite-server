@@ -273,6 +273,13 @@ pub fn wrap_at(recipient: PublicKey, at: u64) -> (Event, Keys) {
     )
 }
 
+/// One step of a call, as NIP-AC wraps it.
+pub fn call_for(recipient: PublicKey, at: u64) -> Event {
+    let tags = [Tag::public_key(recipient)];
+    let content = "x".repeat(4000);
+    sign_content(&Keys::generate(), Kind::from(21059), at, tags, &content)
+}
+
 /// Asks the scheduler to send `event` at `at`.
 pub fn job(keys: &Keys, scheduler: &PublicKey, at: u64, event: &Event, relays: &[&str]) -> Event {
     let payload = json!({

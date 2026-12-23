@@ -14,13 +14,16 @@ use nostr_sdk::local_relay::{WritePolicy, WritePolicyResult};
 
 use super::push::Verifier;
 use super::store::{InboxStore, all_of, names_data, size_on_disk};
-use super::{APP_DATA, PUSH_SUBSCRIPTION};
+use super::{APP_DATA, CALL, PUSH_SUBSCRIPTION};
 use crate::blocks::Blocks;
 use crate::limits::Quota;
 use crate::metrics::Metrics;
 
 /// How far ahead of the server the clock of a client may be.
 const MAX_AHEAD: Duration = Duration::from_secs(15 * 60);
+
+/// How old the wrap of a call may be. It means nothing later, and others refuse it too.
+const CALL_LASTS: Duration = Duration::from_secs(60);
 
 /// What the relay takes. Everyone may send, for the recipients who have an inbox here, and keep the data of
 /// their apps.
@@ -97,6 +100,7 @@ impl WriteRules {
         }
         match event.kind {
             Kind::GiftWrap => self.check_wrap(event, now, from, reader).await,
+            kind if kind == CALL => self.check_call(event, now, from, reader).await,
             Kind::InboxRelays => self.check_inbox(event).await,
             Kind::EventDeletion => self.check_deletion(event, from).await,
             Kind::RequestToVanish => self.check_vanish(event).await,
@@ -145,6 +149,44 @@ impl WriteRules {
             self.store.expect_own_wrap(wrap.id);
         }
         Ok(())
+    }
+
+    /// It never reaches the store, which has the last word on the others: it is kept from here.
+    async fn check_call(
+        &self,
+        wrap: &Event,
+        now: Timestamp,
+        from: Option<IpAddr>,
+        reader: Option<&PublicKey>,
+    ) -> Result<(), Refusal> {
+        let mut recipients = wrap.tags.public_keys();
+        let (Some(recipient), None) = (recipients.next(), recipients.next()) else {
+            return Err(invalid("a gift wrap has one recipient"));
+        };
+        let Some(ip) = from else {
+            return Err(blocked("a call cannot wait"));
+        };
+        if wrap.created_at + CALL_LASTS <= now {
+            return Err(invalid("too old for a call"));
+        }
+        if self.blocks.has_pubkey(&recipient) || !self.store.has_inbox(recipient).await? {
+            return Err(blocked("the recipient has no inbox here"));
+        }
+        if self.store.calls.has(&wrap.id) {
+            return Err(ALREADY_HERE);
+        }
+        let (network, size) = (network_of(ip), size_on_disk(wrap));
+        if !self.sent.take(network, size, Instant::now()) {
+            return Err(SLOW_DOWN);
+        }
+        if !self.received.take(recipient, size, Instant::now()) {
+            self.sent.give_back(&network, size);
+            return Err(SLOW_DOWN);
+        }
+        match self.store.keep_call(wrap, reader == Some(&recipient)) {
+            true => Ok(()),
+            false => Err(Refusal::Full),
+        }
     }
 
     fn check_room(
@@ -337,7 +379,7 @@ impl WriteRules {
             Refusal::Duplicate(reason) => (MachineReadablePrefix::Duplicate, reason.into()),
             Refusal::Full => {
                 let what = match event.kind {
-                    Kind::GiftWrap => "messages",
+                    kind if kind == Kind::GiftWrap || kind == CALL => "messages",
                     _ => "the data of apps",
                 };
                 tracing::error!("the relay is full, and refuses {what}");

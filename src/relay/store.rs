@@ -3,16 +3,17 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nostr::nips::nip62;
 use nostr::prelude::*;
 use nostr_database::error::Error;
 use nostr_database::{DatabaseEventStatus, Features, NostrDatabase, SaveEventStatus};
 
+use super::calls::Calls;
 use super::purge::{self, Tally};
 use super::push::Notifier;
-use super::{APP_DATA, INBOX, PUSH_SUBSCRIPTION};
+use super::{APP_DATA, CALL, INBOX, PUSH_SUBSCRIPTION};
 
 /// The events of the relay, with the deletions of NIP-59 and NIP-62 and the push of NIP-9a.
 pub struct InboxStore {
@@ -23,6 +24,7 @@ pub struct InboxStore {
     own_wraps: Mutex<HashSet<EventId>>,
     pub messages: Held,
     pub data: Held,
+    pub calls: Calls,
 }
 
 /// What the store has of something: at the last purge, and what came since.
@@ -94,7 +96,7 @@ pub fn names_data(deletion: &Event) -> bool {
 /// Who may read and delete `event`: a wrap is its recipient's, not its signer's.
 pub fn owner_of(event: &Event) -> Option<PublicKey> {
     match event.kind {
-        Kind::GiftWrap => event.tags.public_keys().next(),
+        kind if kind == Kind::GiftWrap || kind == CALL => event.tags.public_keys().next(),
         _ => Some(event.pubkey),
     }
 }
@@ -124,7 +126,18 @@ impl InboxStore {
             own_wraps: Mutex::default(),
             messages: Held::default(),
             data: Held::default(),
+            calls: Calls::default(),
         }
+    }
+
+    /// Keeps the wrap of a call for a while and wakes the devices of its recipient. False when there is no
+    /// room. `is_own` when the recipient sent it.
+    pub fn keep_call(&self, wrap: &Event, is_own: bool) -> bool {
+        let kept = self.calls.keep(wrap, Instant::now());
+        if kept {
+            self.notifier.announce(wrap.clone(), is_own);
+        }
+        kept
     }
 
     /// Deletes what is past its time, and counts what is left.
@@ -294,7 +307,17 @@ impl NostrDatabase for InboxStore {
     }
 
     fn query(&self, filter: Filter) -> Answer<'_, BTreeSet<Event>> {
-        self.events.query(filter)
+        Box::pin(async move {
+            // The relay gives calls to those who listen without a word to the store.
+            let mut found = match filter.kinds.as_ref() {
+                Some(kinds) if kinds.contains(&CALL) => {
+                    BTreeSet::from_iter(self.calls.query(&filter, Instant::now()))
+                }
+                _ => BTreeSet::new(),
+            };
+            found.extend(self.events.query(filter).await?);
+            Ok(found)
+        })
     }
 
     fn negentropy_items(&self, filter: Filter) -> Answer<'_, Vec<(EventId, Timestamp)>> {

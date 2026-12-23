@@ -250,7 +250,10 @@ async fn refuses_a_subscription_that_cannot_work() {
         .await;
     let notes = subscription_for(&keys, "a", &push.callback, r#"{"kinds":[1]}"#, &[]);
     client
-        .refuses(&notes, "invalid: this relay only pushes kind 1059")
+        .refuses(
+            &notes,
+            "invalid: this relay only pushes kinds 1059 and 21059",
+        )
         .await;
     let broken = subscription_for(&keys, "a", &push.callback, "kinds", &[]);
     client
@@ -372,4 +375,42 @@ async fn a_missing_apple_key_stops_only_apple_devices() {
         .unwrap();
     assert!(info["vapid"].is_string());
     assert_eq!(info["apns"], json!([]));
+}
+
+#[tokio::test]
+async fn a_call_wakes_the_phones_that_ask_for_it() {
+    let server = TestServer::start().await;
+    let (keys, mut client) = server.member().await;
+    let (mut phone, mut tablet) = (Device::start().await, Device::start().await);
+    let me = keys.public_key().to_hex();
+    let with_calls = json!({ "kinds": [1059, 21059], "#p": [me] }).to_string();
+    let callback = callback_of(&server, &mut phone).await;
+    let include: &[&[&str]] = &[&["include_event"]];
+    client
+        .accepts(&subscription_for(
+            &keys,
+            "phone",
+            &callback,
+            &with_calls,
+            include,
+        ))
+        .await;
+    let callback = callback_of(&server, &mut tablet).await;
+    client
+        .accepts(&subscription(&keys, "tablet", &callback, include))
+        .await;
+
+    // an offer is too large for a push: the phone comes for it
+    let call = call_for(keys.public_key(), now());
+    client.accepts(&call).await;
+    let push = phone.next().await;
+    assert_eq!(
+        push.message,
+        json!({ "id": call.id, "relay": "wss://iolite.example.com/", "kind": 21059 })
+    );
+    assert_eq!(push.headers["ttl"], "60");
+    let mut awake = Client::connect_as(&server, &keys).await;
+    let ask = json!({ "kinds": [21059], "ids": [call.id] });
+    assert_eq!(awake.query(ask).await, Ok(vec![call.id]));
+    tablet.gets_nothing_for(Duration::from_millis(200)).await;
 }

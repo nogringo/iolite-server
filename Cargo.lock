@@ -1922,8 +1922,8 @@ dependencies = [
 
 [[package]]
 name = "nostr-push-server"
-version = "0.5.0"
-source = "git+https://github.com/nogringo/nostr-push-server?tag=v0.5.0#a16ec0c4d81734bd6c7e2e41ab5e3bff92a8dc22"
+version = "0.6.0"
+source = "git+https://github.com/nogringo/nostr-push-server?tag=v0.6.0#0045bad5c9536585dd70f938071a67c1f9600e85"
 dependencies = [
  "aes-gcm",
  "anyhow",

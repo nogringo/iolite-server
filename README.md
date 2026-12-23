@@ -54,6 +54,7 @@ The relay is then at `ws://127.0.0.1:8080`. Without https, the server also calls
 | --- | --- | --- |
 | 10050, list of message relays | It names this relay, or replaces one that did | Everyone |
 | 1059, gift wrap | It has one recipient, who has an inbox here, and a date of less than 30 days ago | Its recipient |
+| 21059, step of a call ([NIP-AC](https://github.com/nostr-protocol/nips/pull/2301)) | It has one recipient, who has an inbox here, and a date of less than a minute ago | Its recipient |
 | 78 and 30078, data of an app | None: its author needs no inbox here, and it may have any date in the past | Its author |
 | 5, deletion | Its author has an inbox, messages or data here, or it names data in a `k` or an `a` tag | Its author |
 | 30390, push subscription | Its author has an inbox here, and its callback answers a challenge | Its author |
@@ -61,7 +62,9 @@ The relay is then at `ws://127.0.0.1:8080`. Without https, the server also calls
 
 It refuses everything else, and says why. Senders never have to authenticate: the relay would learn who writes to whom.
 
-Ask for your messages with `{"kinds": [1059]}`, and for the other kinds in filters of their own. A filter that mixes kinds with different readers is refused.
+Ask for your messages with `{"kinds": [1059]}`, with 21059 next to it for the calls, and for the other kinds in filters of their own. A filter that mixes kinds with different readers is refused.
+
+A kind 21059 is ephemeral: it goes to who listens and to the devices whose push subscription asks for it, and never reaches the disk. The relay keeps it in memory for a minute, for a phone that a push wakes, since the offer of a call is too large for a push.
 
 Data stays until its author deletes it, replaces it (kind 30078), or until it expires. Its deletions stay too, so that it does not come back from a device that did not hear of them. Such a device gets `duplicate:` when it sends the data again, as does one that sends an older version of a kind 30078.
 

@@ -1,6 +1,7 @@
 //! The inbox relay: it takes gift wraps for those who chose it, and shows each to its recipient only.
 //! It also keeps the data of apps, and shows it to its author only.
 
+mod calls;
 mod purge;
 mod push;
 mod read;
@@ -42,6 +43,8 @@ const MAX_MESSAGE_SIZE: usize = 128 * 1024;
 
 /// The event that gives someone an inbox here.
 pub const INBOX: Kind = Kind::InboxRelays;
+/// NIP-AC: the ephemeral gift wrap of what sets up a call.
+pub const CALL: Kind = Kind::Custom(21059);
 /// NIP-9a.
 pub const PUSH_SUBSCRIPTION: Kind = Kind::Custom(30390);
 /// NIP-78: what an app keeps for its user, for good and by name.
@@ -177,6 +180,7 @@ impl InboxRelay {
         let deleted = self.store.purge(now, self.retention).await?;
         self.notifier.forget_deleted().await;
         self.store.forget_own_wraps();
+        self.store.calls.forget_old();
         Ok(deleted)
     }
 

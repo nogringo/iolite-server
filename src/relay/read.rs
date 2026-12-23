@@ -6,7 +6,7 @@ use std::pin::Pin;
 use nostr::prelude::*;
 use nostr_sdk::local_relay::{QueryPolicy, QueryPolicyResult};
 
-use super::{APP_DATA, INBOX, PUSH_SUBSCRIPTION};
+use super::{APP_DATA, CALL, INBOX, PUSH_SUBSCRIPTION};
 
 /// Narrows each filter to what the reader may see. The relay applies the result to the events it has and to those to come.
 #[derive(Debug)]
@@ -20,7 +20,7 @@ impl ReadRules {
         let asked = filter.kinds.clone().unwrap_or_default();
         let has = |kind: Kind| asked.contains(&kind);
 
-        let wraps = asked.is_empty() || has(Kind::GiftWrap);
+        let wraps = asked.is_empty() || has(Kind::GiftWrap) || has(CALL);
         let own = has(Kind::EventDeletion)
             || has(Kind::RequestToVanish)
             || has(PUSH_SUBSCRIPTION)
@@ -46,7 +46,14 @@ impl ReadRules {
             if others.is_some_and(|others| others.iter().any(|other| **other != name)) {
                 return Err(restricted("you can only read the messages sent to you"));
             }
-            filter.kinds = Some(BTreeSet::from([Kind::GiftWrap]));
+            let mut kinds: BTreeSet<Kind> = [Kind::GiftWrap, CALL]
+                .into_iter()
+                .filter(|kind| has(*kind))
+                .collect();
+            if kinds.is_empty() {
+                kinds.insert(Kind::GiftWrap);
+            }
+            filter.kinds = Some(kinds);
             filter
                 .generic_tags
                 .insert(SingleLetterTag::LOWERCASE_P, BTreeSet::from([name]));
@@ -128,6 +135,17 @@ mod tests {
             check(both, Some(me)),
             Ok(Filter::new().kind(Kind::GiftWrap).pubkey(me))
         );
+        let calls = Filter::new().kinds([CALL, Kind::TextNote]);
+        assert_eq!(
+            check(calls.clone(), None),
+            Err(MachineReadablePrefix::AuthRequired)
+        );
+        assert_eq!(
+            check(calls, Some(me)),
+            Ok(Filter::new().kind(CALL).pubkey(me))
+        );
+        let all = Filter::new().kinds([CALL, Kind::GiftWrap]);
+        assert_eq!(check(all.clone(), Some(me)), Ok(all.pubkey(me)));
         let notes = Filter::new().kind(Kind::TextNote);
         assert_eq!(check(notes.clone(), None), Ok(notes));
     }
