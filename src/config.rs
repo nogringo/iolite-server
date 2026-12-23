@@ -1,4 +1,5 @@
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -45,6 +46,8 @@ pub struct Config {
     pub scheduler: Scheduler,
     #[serde(default)]
     pub files: Files,
+    #[serde(default)]
+    pub turn: Turn,
 }
 
 /// A size such as `"50 GB"`, where 1 GB is 1000 MB.
@@ -218,6 +221,65 @@ impl Files {
     }
 }
 
+/// Such as `"61000-61049"`, both included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ports(pub RangeInclusive<u16>);
+
+impl std::str::FromStr for Ports {
+    type Err = anyhow::Error;
+
+    fn from_str(text: &str) -> anyhow::Result<Self> {
+        let ends = text.split_once('-');
+        let ends = ends.and_then(|(first, last)| {
+            Some((first.trim().parse().ok()?, last.trim().parse().ok()?))
+        });
+        let (first, last): (u16, u16) =
+            ends.with_context(|| format!("expected ports such as \"61000-61049\": {text}"))?;
+        ensure!(
+            1024 <= first && first <= last,
+            "the ports start at 1024 at least, and the last one comes last: {text}"
+        );
+        Ok(Self(first..=last))
+    }
+}
+
+impl<'de> Deserialize<'de> for Ports {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(D::Error::custom)
+    }
+}
+
+/// The relay of calls. The reverse proxy does not carry it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Turn {
+    pub enabled: bool,
+    /// In UDP and in TCP.
+    pub listen: SocketAddr,
+    /// In UDP, one for each relay.
+    pub ports: Ports,
+    /// Where they are reached. The one of the domain when it is not set.
+    pub address: Option<Ipv4Addr>,
+    /// In a day, both ways.
+    pub bytes_per_person: Bytes,
+    /// Also reaches devices on private addresses.
+    pub allow_private_peers: bool,
+}
+
+impl Default for Turn {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            listen: ([0, 0, 0, 0], 3478).into(),
+            ports: Ports(61000..=61049),
+            address: None,
+            bytes_per_person: Bytes::giga(10),
+            allow_private_peers: false,
+        }
+    }
+}
+
 fn default_data_dir() -> PathBuf {
     "./data".into()
 }
@@ -281,6 +343,7 @@ impl Config {
             ("IOLITE_SERVER_PUSH", &mut self.push.enabled),
             ("IOLITE_SERVER_SCHEDULER", &mut self.scheduler.enabled),
             ("IOLITE_SERVER_FILES", &mut self.files.enabled),
+            ("IOLITE_SERVER_TURN", &mut self.turn.enabled),
         ] {
             if let Ok(text) = std::env::var(name) {
                 *value = text
@@ -318,6 +381,10 @@ impl Config {
             self.files.retention_days > 0 && self.files.max_storage.0 >= self.files.max_file.0,
             "a limit of the files is too low"
         );
+        ensure!(
+            self.relay.enabled || !self.turn.enabled,
+            "the relay of calls is for those who have an inbox here: it needs the inbox relay"
+        );
         self.admin_keys()?;
         self.operator_key()?;
         self.publish_proxy()?;
@@ -333,6 +400,18 @@ impl Config {
     pub fn http_url(&self) -> String {
         let scheme = if self.https { "https" } else { "http" };
         format!("{scheme}://{}", self.domain)
+    }
+
+    /// The domain without a port.
+    pub fn host(&self) -> &str {
+        match self.domain.rsplit_once(':') {
+            Some((host, port)) if port.bytes().all(|b| b.is_ascii_digit()) => host,
+            _ => &self.domain,
+        }
+    }
+
+    pub fn turn_url(&self) -> String {
+        format!("{}{}", self.http_url(), crate::turn::PATH)
     }
 
     pub fn push_url(&self) -> String {
@@ -432,6 +511,10 @@ mod tests {
         let (scheduler, files) = (Scheduler::default(), Files::default());
         assert_eq!(format!("{:?}", shown.scheduler), format!("{scheduler:?}"));
         assert_eq!(format!("{:?}", shown.files), format!("{files:?}"));
+        assert_eq!(
+            format!("{:?}", shown.turn),
+            format!("{:?}", Turn::default())
+        );
     }
 
     #[test]
@@ -450,6 +533,10 @@ mod tests {
         assert!(refuses(|c| c.relay.max_storage = Bytes::giga(37)));
         assert!(refuses(|c| c.relay.max_data_storage = Bytes::giga(33)));
         assert!(refuses(|c| c.files.max_storage = Bytes::mega(1)));
+        assert!(refuses(|c| {
+            c.turn.enabled = true;
+            c.relay.enabled = false;
+        }));
         assert!(refuses(|c| c.admins = vec!["me".into()]));
         assert!(refuses(|c| c.admins = vec!["ab".repeat(31)]));
         assert!(refuses(|c| c.operator = Some("me".into())));
@@ -471,6 +558,16 @@ mod tests {
     }
 
     #[test]
+    fn reads_ports() {
+        let ports = |text: &str| text.parse::<Ports>().ok().map(|ports| ports.0);
+        assert_eq!(ports("61000-61049"), Some(61000..=61049));
+        assert_eq!(ports("5000 - 5000"), Some(5000..=5000));
+        for wrong in ["", "61000", "61049-61000", "80-90", "61000-70000", "a-b"] {
+            assert_eq!(ports(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
     fn each_service_has_its_address() {
         let mut config = example();
         assert_eq!(
@@ -482,8 +579,11 @@ mod tests {
             config.scheduler_url().unwrap().as_str(),
             "wss://iolite.example.com/scheduler"
         );
+        assert_eq!(config.turn_url(), "https://iolite.example.com/turn");
+        assert_eq!(config.host(), "iolite.example.com");
         config.https = false;
         config.domain = "127.0.0.1:8080".into();
+        assert_eq!(config.host(), "127.0.0.1");
         assert_eq!(config.relay_url().unwrap().as_str(), "ws://127.0.0.1:8080");
     }
 

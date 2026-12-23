@@ -62,6 +62,19 @@ impl Metrics {
     }
 }
 
+/// The relays of calls that are open, how many there may be, and what they carried.
+pub fn render_turn((open, max): (usize, usize), bytes: u64) -> String {
+    let mut text = String::new();
+    for (name, kind, help, value) in [
+        ("relays", "gauge", "Relays of calls open now.", open as u64),
+        ("relays_max", "gauge", "How many there may be.", max as u64),
+        ("bytes_total", "counter", "What they carried.", bytes),
+    ] {
+        add(&mut text, &format!("turn_{name}"), kind, help, value);
+    }
+    text
+}
+
 fn add(text: &mut String, name: &str, kind: &str, help: &str, value: u64) {
     let _ = writeln!(text, "# HELP {name} {help}");
     let _ = writeln!(text, "# TYPE {name} {kind}");

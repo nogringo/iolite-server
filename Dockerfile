@@ -20,6 +20,6 @@ COPY deploy/docker.toml /etc/iolite-server/config.toml
 # Owned by the nonroot user, so a named volume mounted here starts writable.
 COPY --from=build --chown=65532:65532 /out/data /data
 VOLUME ["/data"]
-EXPOSE 8080
+EXPOSE 8080 3478/tcp 3478/udp 61000-61049/udp
 ENTRYPOINT ["/usr/local/bin/iolite-server", "--config", "/etc/iolite-server/config.toml"]
 CMD ["run"]

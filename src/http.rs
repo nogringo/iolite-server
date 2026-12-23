@@ -20,8 +20,9 @@ use crate::admin;
 use crate::blocks::Blocks;
 use crate::config::Config;
 use crate::files::FileServer;
-use crate::metrics::Metrics;
+use crate::metrics::{self, Metrics};
 use crate::relay::InboxRelay;
+use crate::turn::TurnServer;
 
 pub struct AppState {
     pub config: Config,
@@ -29,6 +30,7 @@ pub struct AppState {
     pub push: Option<PushServer>,
     pub scheduler: Option<Arc<Dvm>>,
     pub files: Option<Arc<FileServer>>,
+    pub turn: Option<Arc<TurnServer>>,
     pub blocks: Arc<Blocks>,
     pub metrics: Arc<Metrics>,
 }
@@ -39,7 +41,7 @@ pub fn router(state: AppState) -> anyhow::Result<Router> {
         .route("/", get(root).options(preflight))
         .route("/icon.png", get(icon))
         .route("/healthz", get(health))
-        .route("/metrics", get(metrics))
+        .route("/metrics", get(all_metrics))
         .with_state(state.clone());
     if let Some(push) = &state.push {
         router = router.nest("/push", push.router());
@@ -58,6 +60,9 @@ pub fn router(state: AppState) -> anyhow::Result<Router> {
     }
     if let Some(files) = &state.files {
         router = router.merge(files.router());
+    }
+    if let Some(turn) = &state.turn {
+        router = router.merge(turn.router());
     }
     let shut_out = axum::middleware::from_fn_with_state(state.clone(), shut_out);
     router = router.layer(shut_out);
@@ -195,6 +200,12 @@ fn page(config: &Config) -> String {
             escape(&config.http_url())
         );
     }
+    if config.turn.enabled {
+        services += &format!(
+            "<li>Relay of calls (TURN), for those who have an inbox here: <code>{}</code></li>",
+            escape(&config.turn_url())
+        );
+    }
     format!(
         "<!doctype html><html lang=en><meta charset=utf-8>\
          <meta name=viewport content=\"width=device-width\"><title>iolite-server</title>\
@@ -242,7 +253,7 @@ async fn health(State(state): State<Arc<AppState>>) -> Response {
     }
 }
 
-async fn metrics(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+async fn all_metrics(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let Some(token) = &state.config.metrics_token else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -277,6 +288,9 @@ async fn metrics(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Resp
     }
     if let Some(files) = &state.files {
         text += &state.metrics.render_files(&files.stored());
+    }
+    if let Some(turn) = &state.turn {
+        text += &metrics::render_turn(turn.relays(), turn.carried());
     }
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], text).into_response()
 }

@@ -9,6 +9,7 @@ pub mod limits;
 pub mod metrics;
 pub mod relay;
 pub mod scheduler;
+pub mod turn;
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -29,6 +30,7 @@ use crate::http::AppState;
 use crate::keys::Keys;
 use crate::metrics::Metrics;
 use crate::relay::InboxRelay;
+use crate::turn::TurnServer;
 
 const PURGE_EVERY: Duration = Duration::from_secs(3600);
 
@@ -44,6 +46,7 @@ pub struct Server {
     pub relay: Option<Arc<InboxRelay>>,
     pub scheduler: Option<Arc<Dvm>>,
     pub files: Option<Arc<FileServer>>,
+    pub turn: Option<Arc<TurnServer>>,
     listener: TcpListener,
     state: AppState,
 }
@@ -91,6 +94,13 @@ impl Server {
             }
             false => None,
         };
+        let turn = match &relay {
+            Some(relay) if config.turn.enabled => {
+                let opened = TurnServer::open(&config, relay.clone(), blocks.clone());
+                Some(Arc::new(opened.await?))
+            }
+            _ => None,
+        };
         let listener = TcpListener::bind(config.listen)
             .await
             .with_context(|| format!("cannot listen on {}", config.listen))?;
@@ -108,6 +118,7 @@ impl Server {
             relay: relay.clone(),
             scheduler: scheduler.clone(),
             files: files.clone(),
+            turn: turn.clone(),
             listener,
             state: AppState {
                 config,
@@ -115,6 +126,7 @@ impl Server {
                 push,
                 scheduler,
                 files,
+                turn,
                 blocks,
                 metrics,
             },

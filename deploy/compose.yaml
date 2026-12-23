@@ -10,10 +10,17 @@ services:
       # Push services write there when something is wrong: a mailto: or an https: address.
       IOLITE_SERVER_CONTACT: mailto:you@example.com
       IOLITE_SERVER_TRUST_PROXY_HEADERS: "true"
+      # Carries the calls. Without the ports below, turn it off.
+      IOLITE_SERVER_TURN: "true"
       # Who may open https://<domain>/admin, with a Nostr extension in their browser.
       # IOLITE_SERVER_ADMINS: npub1...
       # Who runs the server, shown to everyone by the apps that present the relay.
       # IOLITE_SERVER_OPERATOR: npub1...
+    # Open them in the firewall too: the calls do not go through Caddy.
+    ports:
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+      - "0.0.0.0:61000-61049:61000-61049/udp"
     volumes:
       - data:/data
 

@@ -11,6 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use iolite_server::config::Config;
 use iolite_server::files::FileServer;
 use iolite_server::relay::InboxRelay;
+use iolite_server::turn::TurnServer;
 use iolite_server::{Server, Timings};
 use nostr::nips::nip44;
 use nostr::prelude::*;
@@ -38,6 +39,7 @@ pub struct TestServer {
     pub addr: SocketAddr,
     pub relay: Arc<InboxRelay>,
     pub files: Option<Arc<FileServer>>,
+    pub turn: Option<Arc<TurnServer>>,
     /// Who the requests to the scheduler are for.
     pub scheduler: Option<PublicKey>,
     pub data: Arc<TempDir>,
@@ -68,6 +70,7 @@ impl TestServer {
         let (addr, relay) = (server.addr, server.relay.clone().unwrap());
         let scheduler = server.scheduler.as_ref();
         let (files, scheduler) = (server.files.clone(), scheduler.map(|s| s.keys.public_key()));
+        let turn = server.turn.clone();
         let shutdown = async move {
             let _ = stopped.await;
         };
@@ -75,6 +78,7 @@ impl TestServer {
             addr,
             relay,
             files,
+            turn,
             scheduler,
             data,
             stop: Some(stop),

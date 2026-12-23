@@ -236,6 +236,15 @@ async fn overview(
             "retention_days": config.files.retention_days,
         })
     });
+    let turn = server.turn.as_ref().map(|turn| {
+        let (relays, max_relays) = turn.relays();
+        json!({
+            "url": turn.addresses()[0],
+            "relays": relays,
+            "max_relays": max_relays,
+            "bytes": turn.carried(),
+        })
+    });
     let mut blocks = server.blocks.list();
     blocks.reverse();
     Ok(Json(json!({
@@ -247,6 +256,7 @@ async fn overview(
         "push": push,
         "scheduler": scheduler,
         "files": files,
+        "turn": turn,
         "blocks": blocks,
     })))
 }

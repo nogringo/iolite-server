@@ -2,8 +2,8 @@
 # These variables override the file: IOLITE_SERVER_DOMAIN, IOLITE_SERVER_CONTACT, IOLITE_SERVER_DATA_DIR,
 # IOLITE_SERVER_LISTEN, IOLITE_SERVER_TRUST_PROXY_HEADERS, IOLITE_SERVER_HTTPS, IOLITE_SERVER_METRICS_TOKEN,
 # IOLITE_SERVER_ADMINS (comma separated), IOLITE_SERVER_OPERATOR, IOLITE_SERVER_PUBLISH_PROXY,
-# IOLITE_SERVER_FILES_MAX_STORAGE, and IOLITE_SERVER_RELAY, IOLITE_SERVER_PUSH, IOLITE_SERVER_SCHEDULER and
-# IOLITE_SERVER_FILES, which turn a service on or off.
+# IOLITE_SERVER_FILES_MAX_STORAGE, and IOLITE_SERVER_RELAY, IOLITE_SERVER_PUSH, IOLITE_SERVER_SCHEDULER,
+# IOLITE_SERVER_FILES and IOLITE_SERVER_TURN, which turn a service on or off.
 
 # Where the world finds the server. Changing it later cuts every user off.
 domain = "iolite.example.com"
@@ -104,3 +104,19 @@ max_storage = "50 GB"
 max_file = "25 MB"
 # What an address, or an IPv6 /64 network, sends in a day.
 bytes_per_address = "1 GB"
+
+# A TURN server, for the calls of those who have an inbox here. It carries the sound and the picture, encrypted
+# from one device to the other, when their networks keep them apart or when one hides its address.
+[turn]
+# Off until its ports are open to the internet: the reverse proxy does not carry them.
+enabled = false
+# Open it in UDP and in TCP, under the same number.
+listen = "0.0.0.0:3478"
+# Open them in UDP. Each device of a call takes one to four.
+ports = "61000-61049"
+# The public IPv4 address of this machine. Without it, the one of the domain.
+# address = "203.0.113.7"
+# What the calls of one person carry in a day, both ways. An hour of video is about 2 GB.
+bytes_per_person = "10 GB"
+# Also reaches devices on private addresses. On a server open to others, it would let them reach your network.
+allow_private_peers = false

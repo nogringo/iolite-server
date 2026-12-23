@@ -9,7 +9,7 @@ use tracing_subscriber::EnvFilter;
 #[derive(Parser)]
 #[command(
     version,
-    about = "An inbox relay, a push server, a scheduler and a file server for private messages on Nostr"
+    about = "An inbox relay, a push server, a scheduler, a file server and a relay of calls for private messages on Nostr"
 )]
 struct Cli {
     /// Every command reads it.
@@ -34,11 +34,14 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let mut filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("info,nostr_lmdb=warn"));
+    // They write the addresses of the users.
+    for quiet in ["turn=off", "stun=off", "webrtc_util=off"] {
+        filter = filter.add_directive(quiet.parse()?);
+    }
     tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("info,nostr_lmdb=warn")),
-        )
+        .with_env_filter(filter)
         // A backup goes to the standard output.
         .with_writer(std::io::stderr)
         .init();
@@ -84,6 +87,9 @@ async fn run(config: Config) -> anyhow::Result<()> {
     }
     if server.files.is_some() {
         tracing::info!("file server: {}", config.http_url());
+    }
+    if let Some(turn) = &server.turn {
+        tracing::info!("relay of calls: {}", turn.addresses().join(" "));
     }
     if !config.admins.is_empty() {
         tracing::info!("admin: {}", config.admin_url());

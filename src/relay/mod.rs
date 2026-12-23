@@ -66,6 +66,7 @@ pub struct InboxRelay {
     name: String,
     icon: String,
     operator: Option<PublicKey>,
+    turn_url: Option<String>,
 }
 
 pub async fn open_events(data_dir: &Path) -> anyhow::Result<Arc<dyn NostrDatabase>> {
@@ -138,6 +139,7 @@ impl InboxRelay {
             name: config.relay.name.clone(),
             icon: config.icon_url(),
             operator: config.operator_key()?,
+            turn_url: config.turn.enabled.then(|| config.turn_url()),
         })
     }
 
@@ -204,6 +206,10 @@ impl InboxRelay {
         }
     }
 
+    pub async fn has_inbox(&self, pubkey: PublicKey) -> anyhow::Result<bool> {
+        Ok(self.store.has_inbox(pubkey).await?)
+    }
+
     pub async fn inboxes(&self) -> anyhow::Result<usize> {
         Ok(self.store.events.count(Filter::new().kind(INBOX)).await?)
     }
@@ -252,6 +258,10 @@ impl InboxRelay {
         });
         if let Some(operator) = self.operator {
             information["pubkey"] = operator.to_hex().into();
+        }
+        // Not in NIP-11: where the apps of who has an inbox here find a relay for their calls.
+        if let Some(url) = &self.turn_url {
+            information["turn"] = url.as_str().into();
         }
         information
     }

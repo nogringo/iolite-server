@@ -4,10 +4,11 @@ version = "0.5.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/nogringo/iolite-server"
-description = "The server for iolite: an inbox relay, a push server, a scheduler and a file server for private messages on Nostr, in one program"
+description = "The server for iolite: an inbox relay, a push server, a scheduler, a file server and a relay of calls for private messages on Nostr, in one program"
 
 [dependencies]
 anyhow = "1.0.105"
+async-trait = "0.1"
 axum = "0.8.9"
 base64 = "0.22"
 clap = { version = "4.6.10", features = ["derive"] }
@@ -34,6 +35,8 @@ toml = "1.2.3"
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+turn = "0.17.4"
+webrtc-util = { version = "0.17.4", default-features = false, features = ["conn"] }
 
 [dev-dependencies]
 aes-gcm = "0.11.1"

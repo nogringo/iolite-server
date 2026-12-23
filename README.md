@@ -1,8 +1,8 @@
 # iolite-server
 
-The server for [iolite](https://github.com/nogringo/iolite), a private messenger on Nostr: an inbox relay, a push server, a scheduler and a file server, in one program behind one domain. It carries messages and files from one device to another and forgets them after four weeks. Its relay also keeps the data that apps store for their users, until they delete it.
+The server for [iolite](https://github.com/nogringo/iolite), a private messenger on Nostr: an inbox relay, a push server, a scheduler, a file server and a TURN server for calls, in one program behind one domain. It carries messages and files from one device to another and forgets them after four weeks. Its relay also keeps the data that apps store for their users, until they delete it.
 
-Nothing in it is specific to iolite. Any Nostr app that sends private messages (NIP-17) can write to its users, and any app can use its push server, its scheduler and its file server. Each of the four can be turned off.
+Nothing in it is specific to iolite. Any Nostr app that sends private messages (NIP-17) can write to its users, and any app can use its push server, its scheduler and its file server. Each of the five can be turned off.
 
 ## Highlights
 
@@ -14,6 +14,7 @@ Nothing in it is specific to iolite. Any Nostr app that sends private messages (
 - **Wakes phones without Google.** The relay follows [NIP-9a](https://github.com/nostr-protocol/nips/pull/2194), and [nostr-push-server](https://github.com/nogringo/nostr-push-server) turns its calls into Web Push, for [UnifiedPush](https://unifiedpush.org) and browsers. An operator who holds the key of an iOS or macOS app, as the one of iolite does, reaches it through Apple too (`[push.apns]` in the configuration). Inside this server, a message goes from one to the other without leaving the program.
 - **Sends messages later.** [scheduler-dvm](https://github.com/nogringo/scheduler-dvm) holds a signed message until its time, then publishes it. One for someone who has an inbox here never leaves the program.
 - **Keeps encrypted files, and nothing else.** A file is open to who has its link, or to its recipients alone. It goes 28 days after its upload, or when they delete it.
+- **Carries the calls that find no way.** Two devices whose networks keep them apart, or one that hides its address from the other, go through it. It cannot hear them.
 - **Easy to host.** One container next to Caddy, a domain and an address to set. The keys are made at the first start.
 
 ## Running your own
@@ -45,6 +46,7 @@ The relay is then at `ws://127.0.0.1:8080`. Without https, the server also calls
 | `https://<domain>/push` | The push server: `/push/v1/info`, `/push/v1/subscriptions`, `/push/n/<token>`. Its [README](https://github.com/nogringo/nostr-push-server#using-it-from-an-app) describes them |
 | `wss://<domain>/scheduler` | The scheduler, and its NIP-11 document. Its [README](https://github.com/nogringo/scheduler-dvm#readme) describes the requests. The log shows its address, an `nprofile`, at the start |
 | `https://<domain>/upload`, `/<sha256>` | The file server |
+| `https://<domain>/turn` | Credentials for the TURN server, which listens on port 3478 of the domain, in UDP and in TCP |
 | `https://<domain>/icon.png` | The icon that the relay gives in its NIP-11 document |
 | `https://<domain>/healthz`, `/metrics`, `/admin` | For the operator |
 
@@ -91,6 +93,38 @@ It speaks [Blossom](https://github.com/hzrd149/blossom): `PUT` and `HEAD /upload
 
 `X-Reason` says why. Files are served as attachments that no browser runs, and are not meant to be cached.
 
+## What the TURN server carries
+
+It is off until its ports are open: see [deploy/README.md](deploy/README.md#calls). It then serves who has an inbox here. The NIP-11 document of the relay names its page in a `turn` field, which is not part of NIP-11:
+
+```json
+{"turn": "https://<domain>/turn"}
+```
+
+`GET /turn` takes a kind 27235 (NIP-98) signed by the identity, and answers what WebRTC takes as `iceServers`:
+
+```json
+{
+  "iceServers": [
+    {
+      "urls": ["turn:<domain>:3478?transport=udp", "turn:<domain>:3478?transport=tcp"],
+      "username": "...",
+      "credential": "..."
+    }
+  ],
+  "ttl": 600
+}
+```
+
+| Refusal | When |
+| --- | --- |
+| 401 | The signature is missing, wrong, or more than a minute old |
+| 403 | Its author has no inbox here, or is blocked |
+| 429 | The author used what one person may in a day, 10 GB by default |
+| 503 | The server does not know its own public address |
+
+The credentials are random, stay in memory, and open relays for `ttl` seconds. A call that began goes on after that. A relay reaches public IPv4 addresses alone, never the network of the server, and one person has 24 of them at most.
+
 ## Privacy
 
 - **The relay learns** who receives messages, when, and their size. While someone is connected, it also sees the address they come from. It does not learn who wrote a message, nor what it says.
@@ -98,6 +132,7 @@ It speaks [Blossom](https://github.com/hzrd149/blossom): `PUT` and `HEAD /upload
 - **The push server learns** the endpoint of a device and the messages it carries to it, and so the identity they are for. It writes none of it to disk.
 - **The scheduler learns** who a message to send later is for and when it goes out. iolite signs each request with a key made for it, so the scheduler does not learn who wrote it.
 - **The file server learns** the size of a file, and who it is for unless it goes by link. It does not learn what it is.
+- **The TURN server learns** who asks for credentials, the addresses of both ends of a call it carries, when, and how much goes through. It does not learn what is said nor shown: WebRTC encrypts it from one device to the other.
 - **The operator could tie all this together**, and could tie a sender to a recipient by their addresses and times. The server never writes an address, in its log or elsewhere, except those its operator blocks. The proxy in front of it should not either. This is a promise, not a protection: someone who does not want to rely on it can host their own.
 
 The server only calls push servers and push services on public addresses over https, and other relays on public addresses. It checks the address it really connects to, and follows no redirect, so it cannot be used to reach the network it runs in.
@@ -108,7 +143,7 @@ The server only calls push servers and push services on public addresses over ht
 cargo test
 ```
 
-The tests run the whole server on loopback, with clients that speak the protocol over websockets, a push service that decrypts what a device gets, and files sent over HTTP.
+The tests run the whole server on loopback, with clients that speak the protocol over websockets, a push service that decrypts what a device gets, files sent over HTTP, and calls through the TURN server.
 
 The relay is built on `LocalRelay` of [nostr-sdk](https://github.com/nostrdevkit/nostr), from the fork that [scheduler-dvm](https://github.com/nogringo/scheduler-dvm) carries: its rules need to know who a connection authenticated as, which [no release gives yet](https://github.com/nostrdevkit/nostr/issues/1518).
 

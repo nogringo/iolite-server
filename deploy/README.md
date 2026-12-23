@@ -1,6 +1,6 @@
 # Deploying iolite-server
 
-Three ways to run it: Docker Compose (the server and Caddy), Docker Compose behind a reverse proxy that the machine already runs, or the binary under systemd behind Caddy. In each case the proxy handles TLS. The server needs a domain that points to the machine, and a proxy that answers on ports 80 and 443.
+Three ways to run it: Docker Compose (the server and Caddy), Docker Compose behind a reverse proxy that the machine already runs, or the binary under systemd behind Caddy. In each case the proxy handles TLS. The server needs a domain that points to the machine, and a proxy that answers on ports 80 and 443. The calls need [ports of their own](#calls).
 
 Choose the domain with care. It ends up in the public list of relays of every user, and changing it later means that each of them has to sign a new one.
 
@@ -29,10 +29,15 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:8080:8080"
+      # For the calls, open to the internet.
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+      - "0.0.0.0:61000-61049:61000-61049/udp"
     environment:
       IOLITE_SERVER_DOMAIN: iolite.example.com
       IOLITE_SERVER_CONTACT: mailto:you@example.com
       IOLITE_SERVER_TRUST_PROXY_HEADERS: "true"
+      IOLITE_SERVER_TURN: "true"
     volumes:
       - data:/data
 
@@ -40,7 +45,7 @@ volumes:
   data:
 ```
 
-Keep `127.0.0.1` in front of the port. Without it, anyone can reach the server around the proxy, and choose the address it sees in `X-Forwarded-For`. If 8080 is taken on the machine, change the first number only: `127.0.0.1:8081:8080`.
+Keep `127.0.0.1` in front of the port 8080. Without it, anyone can reach the server around the proxy, and choose the address it sees in `X-Forwarded-For`. If 8080 is taken on the machine, change the first number only: `127.0.0.1:8081:8080`.
 
 With Caddy, add this site to its Caddyfile, without access logs, then reload it:
 
@@ -50,7 +55,7 @@ iolite.example.com {
 }
 ```
 
-For nginx and the others, see [Another reverse proxy](#another-reverse-proxy). A proxy that runs in a container does not reach the `127.0.0.1` of the machine: put both containers on the same Docker network, remove `ports`, and send the site to `iolite-server:8080`.
+For nginx and the others, see [Another reverse proxy](#another-reverse-proxy). A proxy that runs in a container does not reach the `127.0.0.1` of the machine: put both containers on the same Docker network, remove the line of the port 8080, and send the site to `iolite-server:8080`.
 
 The logs, the updates and the backups work as with the other `compose.yaml`.
 
@@ -64,6 +69,15 @@ The logs, the updates and the backups work as with the other `compose.yaml`.
 ## Another reverse proxy
 
 It has to pass websockets, to leave the paths as they are, to take request bodies of 26 MB (`client_max_body_size` in nginx), and to set `X-Forwarded-For` itself rather than trust the one it receives. Turn its access logs off: they would hold the addresses of the users, and the path of a callback is enough to send messages to a device.
+
+## Calls
+
+The TURN server (`[turn]`) carries the calls of those who have an inbox here, when the two devices do not reach each other or when one hides its address. The reverse proxy does not carry it: it needs the port 3478 in UDP and in TCP, and the ports 61000 to 61049 in UDP, open to the internet. Both `compose.yaml` publish them. Open them in the firewall of the machine too, and in the one of its host. Behind a router, forward them to the machine, under the same numbers.
+
+- It is off by default. `IOLITE_SERVER_TURN`, or `enabled = true` in `[turn]`, turns it on. Leave it off when these ports stay closed: apps would wait for a server that does not answer.
+- It works in IPv4. The server gives out the address its domain points to. When that is the one of a proxy such as Cloudflare, set the address of the machine as `address`.
+- Each device of a call takes one to four of the 50 ports, so they are enough for some ten calls at once. For more, widen `ports`, and publish the same range. Docker starts a process for each published port, of about 2 MB.
+- An hour of video is about 2 GB, that the machine receives then sends. `bytes_per_person` limits what one person uses in a day.
 
 ## Who runs it
 
@@ -113,6 +127,7 @@ Keep the backup private. With the keys and a callback, one can read where a devi
 
 - `GET /healthz` answers 200 while the server works, and 503 when a service does not, with a line that says which one.
 - `GET /metrics` serves Prometheus metrics once `metrics_token` (or `IOLITE_SERVER_METRICS_TOKEN`) is set. Give Prometheus the token with `authorization: { credentials: <token> }`. The counts are for the whole server, never for a user.
+- `turn_relays` next to `turn_relays_max` tells whether the ports of the calls run out, and `turn_bytes_total` what they carried.
 - The log names a push server or a push service that fails, by its host and the status only.
 - Both stores have a limit, after which they refuse what is new: `inbox_relay_stored_bytes` for the messages, `inbox_relay_data_stored_bytes` for the data of apps and `file_server_stored_bytes` tell how close they are, each next to the same name with `_max`. Data does not go by itself: when it nears its limit, raise `max_data_storage`. The admin warns from 80%.
 

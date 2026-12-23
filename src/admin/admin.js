@@ -132,7 +132,7 @@ function service(name, address, text, stored) {
   return element('div', { className: 'service' }, element('h2', { textContent: name }), details);
 }
 
-function servicesOf({ relay, push, scheduler, files }) {
+function servicesOf({ relay, push, scheduler, files, turn }) {
   const waiting = scheduler?.jobs.scheduled ?? 0;
   const next = waiting ? `, the next one on ${date(scheduler.next_due)}` : '';
   const failed = scheduler?.failed_today ? ` ${count(scheduler.failed_today, 'message', 'messages')} could not be sent in the last 24 hours.` : '';
@@ -141,6 +141,7 @@ function servicesOf({ relay, push, scheduler, files }) {
     service('Files', files?.url ?? null, files && `${count(files.files.count, 'file', 'files')}, kept for ${files.retention_days} days.`, files?.files),
     service('Scheduler', scheduler?.address ?? null, `${count(waiting, 'message', 'messages')} to send later${next}.${failed}`),
     service('Push server', push?.url ?? null, push && (push.pending ? `${count(push.pending, 'notification', 'notifications')} on the way.` : 'No notification is waiting.')),
+    service('Relay of calls', turn?.url ?? null, turn && `${turn.relays ? `${count(turn.relays, 'relay', 'relays')} of ${numbers.format(turn.max_relays)}` : 'No relay'} in use. ${size(turn.bytes)} carried since the start.`),
   ];
 }
 
