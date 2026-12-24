@@ -209,7 +209,7 @@ impl Default for Files {
             enabled: true,
             retention_days: 28,
             max_storage: Bytes::giga(50),
-            max_file: Bytes::mega(25),
+            max_file: Bytes::mega(100),
             bytes_per_address: Bytes::giga(1),
         }
     }

@@ -278,7 +278,9 @@ async fn says_before_the_upload_what_it_would_answer() {
     let kind = "application/octet-stream";
     assert_eq!(check("1000", kind, &hash).await, 200);
     assert_eq!(check("1000", "image/png", &hash).await, 415);
-    assert_eq!(check("30000000", kind, &hash).await, 413);
+    // 100 MB, and the tag of the encryption
+    assert_eq!(check("100000016", kind, &hash).await, 200);
+    assert_eq!(check("100000017", kind, &hash).await, 413);
     assert_eq!(check("0", kind, &hash).await, 400);
     assert_eq!(check("1000", kind, &hash_of(b"other")).await, 403);
     assert_eq!(check("1000", kind, "ab").await, 400);

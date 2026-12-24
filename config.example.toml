@@ -101,7 +101,7 @@ retention_days = 28
 # All files together. Beyond it, new ones are refused until older ones go.
 max_storage = "50 GB"
 # One file, before its encryption.
-max_file = "25 MB"
+max_file = "100 MB"
 # What an address, or an IPv6 /64 network, sends in a day.
 bytes_per_address = "1 GB"
 

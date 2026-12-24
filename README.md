@@ -87,7 +87,7 @@ It speaks [Blossom](https://github.com/hzrd149/blossom): `PUT` and `HEAD /upload
 | Refusal | When |
 | --- | --- |
 | 415 | Its type is not `application/octet-stream`, or it starts as a known format or as text: an encrypted file looks like noise |
-| 413 | It is over 25 MB |
+| 413 | It is over 100 MB |
 | 429 | The address sent 1 GB in a day |
 | 507 | The server is full |
 

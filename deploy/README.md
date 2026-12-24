@@ -68,7 +68,7 @@ The logs, the updates and the backups work as with the other `compose.yaml`.
 
 ## Another reverse proxy
 
-It has to pass websockets, to leave the paths as they are, to take request bodies of 26 MB (`client_max_body_size` in nginx), and to set `X-Forwarded-For` itself rather than trust the one it receives. Turn its access logs off: they would hold the addresses of the users, and the path of a callback is enough to send messages to a device.
+It has to pass websockets, to leave the paths as they are, to take request bodies of 101 MB (`client_max_body_size` in nginx), and to set `X-Forwarded-For` itself rather than trust the one it receives. Turn its access logs off: they would hold the addresses of the users, and the path of a callback is enough to send messages to a device.
 
 ## Calls
 
